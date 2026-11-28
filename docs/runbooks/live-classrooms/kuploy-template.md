@@ -15,14 +15,21 @@ In the commands, `<ns>` is the deployment's namespace (`project-<org>`) and
 
 1. **Testing a branch build?** Use the dashboard **Redeploy**. It puts back the
    image the stack spec pins.
-2. **Is the pinned image itself bad?** Find what was serving before. Earlier
-   releases leave ReplicaSets behind, and the `IMAGES` column shows their images:
+2. **Is the pinned image itself bad?** Find what was serving before. List the
+   deployment's revisions; the highest number is the current one:
 
    ```bash
-   kubectl -n <ns> get rs -o wide
+   kubectl -n <ns> rollout history deploy/<name>
    ```
 
-   If that column shows only `:main`, with no `@sha256:`, it does not tell you
+   Then read the image of the revision before it. If it is the same image (a
+   restart also makes a revision), keep going back:
+
+   ```bash
+   kubectl -n <ns> rollout history deploy/<name> --revision=<n>
+   ```
+
+   If the image there is only `:main`, with no `@sha256:`, it does not tell you
    which build ran. Pick an earlier `main-<sha>` tag of the image instead; the
    image's package page on GitHub lists them. A package with only one such tag
    has nothing earlier on this registry: fall back to a Docker Hub digest you
