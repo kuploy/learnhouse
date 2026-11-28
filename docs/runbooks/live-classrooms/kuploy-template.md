@@ -8,6 +8,42 @@ to copy by hand.
 Template:
 [`kuploy-templates/templates/learnhouse-live`](https://github.com/kuploy/kuploy-templates/tree/main/templates/learnhouse-live)
 
+## Roll back a bad deploy
+
+In the commands, `<ns>` is the deployment's namespace (`project-<org>`) and
+`<name>` is its deployment, found with `kubectl -n <ns> get deploy`.
+
+1. **Testing a branch build?** Use the dashboard **Redeploy**. It puts back the
+   image the stack spec pins.
+2. **Is the pinned image itself bad?** Find what was serving before. List the
+   deployment's revisions; the highest number is the current one:
+
+   ```bash
+   kubectl -n <ns> rollout history deploy/<name>
+   ```
+
+   Then read the image of the revision before it. If it is the same image (a
+   restart also makes a revision), keep going back:
+
+   ```bash
+   kubectl -n <ns> rollout history deploy/<name> --revision=<n>
+   ```
+
+   If the image there is only `:main`, with no `@sha256:`, it does not tell you
+   which build ran. Pick an earlier `main-<sha>` tag of the image instead; the
+   image's package page on GitHub lists them. A package with only one such tag
+   has nothing earlier on this registry: fall back to a Docker Hub digest you
+   had pinned before (see *Where the images come from*).
+3. **Put it back:**
+
+   ```bash
+   kubectl -n <ns> set image deploy/<name> '*=<earlier image>'
+   kubectl -n <ns> rollout status deploy/<name>
+   ```
+
+   This is a stopgap. A **Redeploy** brings the bad image back until the stack
+   spec pins the good one.
+
 ## Prerequisites
 
 - A **kuploy server built from `dev`** (≥ the stack-connection passthrough,
@@ -24,8 +60,7 @@ Template:
    mode). Deploy it standalone rather than into a namespace that already has a
    `livekit-server` — the template brings its own, and two would collide.
 2. Provisioning creates and wires, with no manual edits:
-   - `learnhouse-app` → the fork's app image, gets a domain. The template may
-     still pin the old Docker Hub copy; see *Where the images come from*.
+   - `learnhouse-app` → the fork's app image, gets a domain.
    - `livekit-server` → generates `LIVEKIT_KEYS`, gets a domain.
    - `learnhouse-postgres` (pgvector), `learnhouse-redis`.
    - Connections into `learnhouse-app` (server-side, never the browser):
@@ -69,11 +104,11 @@ Two images on GitHub's registry back the template, both built from this fork
 The earlier Docker Hub tags stay published, so a deploy pinned to one of those
 digests keeps pulling until someone moves it on purpose. They get no new builds.
 
-### Build and push (by hand for now)
+### Build and push
 
-GitHub Actions is off on this repository, so neither workflow runs and a merge
-to `main` publishes nothing. Until it is back on, push by hand. You need a token
-that can write the org's packages:
+This repository does not use GitHub Actions: neither workflow runs, and a merge
+to `main` publishes nothing. Images are built and pushed from your own machine.
+You need a token that can write the org's packages:
 
 ```bash
 docker login ghcr.io -u <github-user> --password-stdin < <token-file>
@@ -92,13 +127,10 @@ docker buildx build --platform linux/amd64 -f docs/Dockerfile \
   -t ghcr.io/kuploy/learnhouse-docs:main -t ghcr.io/kuploy/learnhouse-docs:$TAG --push ./docs
 ```
 
-When Actions is back, the workflows push on a push to `main` that touches
-`apps/**`, `Dockerfile` or `docker/**` (app), or `docs/**` (docs).
-
 ### Test a branch build (dev / troubleshooting)
 
 To try an unmerged branch on a live deployment without merging to `main`, build
-its image, point the deployment at it, then roll back to `:main`.
+its image, point the deployment at it, then use **Redeploy** to go back.
 
 1. **Build + push the branch.** From a clean checkout of the branch, tag it
    `<branch>-<sha>` (replace any `/` in the branch name with `-`, e.g.
