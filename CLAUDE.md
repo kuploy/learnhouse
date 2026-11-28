@@ -27,19 +27,15 @@ promotion and only the owner asks for one. Never release from `dev`.
 **No GitHub Actions job runs here, so never wait for an Actions check.** Other checks do
 still post and still have to go green — a `two-reviews` status appears on every PR.
 
-The workflow files are untouched and GitHub still reports Actions as enabled, both on the
-settings page and from `GET /actions/permissions`, so neither tells you anything. What
-tells you is a commit that should have triggered a build — a PR head, or a push to `dev`
-or `main` — ending up with zero runs against it. A dispatch is refused outright
-(`HTTP 422: Actions has been disabled for this repository.`), but there is no need to try
-one, and do not: if Actions ever comes back, dispatching one of the publish workflows
-pushes an image.
+Actions is not coming back (owner's decision, 2026-11-28), so do not wait for it and do
+not dispatch a workflow. The workflow files are still in the repo, and GitHub may still
+report Actions as enabled; neither means a job will run.
 
 Local checks are the green, as the account rules describe: run what the jobs covering your
 change would run, then post the commands, the commit they ran on and the results as a PR
 comment. That comment is the green.
 
-**Nothing is published either.** A push to `main` used to build and publish the app and
-docs images, and it no longer does, so a published tag can sit behind
-`main` indefinitely. A local check cannot stand in for a publish; ask the owner how to
-ship.
+**Images are built and pushed from a developer's machine, and that is permanent.** A
+merge to `main` publishes nothing, so a published tag can sit behind `main` until someone
+pushes it. The steps, and when a push is allowed, are in
+[Build and push](docs/runbooks/live-classrooms/kuploy-template.md#build-and-push).
