@@ -23,7 +23,10 @@ In the commands, `<ns>` is the deployment's namespace (`project-<org>`) and
    ```
 
    If that column shows only `:main`, with no `@sha256:`, it does not tell you
-   which build ran. Pick an earlier `main-<sha>` tag of the image instead.
+   which build ran. Pick an earlier `main-<sha>` tag of the image instead; the
+   image's package page on GitHub lists them. A package with only one such tag
+   has nothing earlier on this registry: fall back to a Docker Hub digest you
+   had pinned before (see *Where the images come from*).
 3. **Put it back:**
 
    ```bash
