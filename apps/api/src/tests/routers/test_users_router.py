@@ -184,3 +184,70 @@ class TestSignupRateLimit:
         limiter.assert_called_once_with("limited@test.com")
         in_org.assert_not_awaited()
         without_org.assert_not_awaited()
+
+
+class TestSignupClosedByInstance:
+    """kuploy/learnhouse#29: no password sign-up when an instance is the sign-in."""
+
+    BODY = {
+        "username": "newcomer",
+        "first_name": "",
+        "last_name": "",
+        "email": "newcomer@test.com",
+        "password": "Password123!",
+    }
+    ENV = (
+        "LEARNHOUSE_KUPLOY_CLIENT_ID",
+        "LEARNHOUSE_KUPLOY_CLIENT_SECRET",
+        "LEARNHOUSE_KUPLOY_ISSUER",
+    )
+
+    @pytest.mark.parametrize("path", ["/api/v1/users/1", "/api/v1/users/"])
+    async def test_refused_when_the_instance_is_wired(self, client, monkeypatch, path):
+        for name in self.ENV:
+            monkeypatch.setenv(name, "x")
+        with patch(
+            "src.routers.users.create_user", new_callable=AsyncMock
+        ) as in_org, patch(
+            "src.routers.users.create_user_without_org", new_callable=AsyncMock
+        ) as without_org:
+            response = await client.post(path, json=self.BODY)
+
+        assert response.status_code == 403
+        in_org.assert_not_awaited()
+        without_org.assert_not_awaited()
+
+    @pytest.mark.parametrize("missing", ENV)
+    async def test_open_while_half_configured(self, client, monkeypatch, missing):
+        for name in self.ENV:
+            monkeypatch.setenv(name, "x")
+        monkeypatch.delenv(missing)
+        with patch(
+            "src.routers.users.check_signup_email_rate_limit", return_value=(True, 0)
+        ), patch(
+            "src.routers.users.create_user_without_org",
+            new_callable=AsyncMock,
+            side_effect=HTTPException(status_code=418),
+        ) as without_org:
+            await client.post("/api/v1/users/", json=self.BODY)
+
+        without_org.assert_awaited_once()
+
+    async def test_invite_code_signup_stays(self, client, monkeypatch):
+        for name in self.ENV:
+            monkeypatch.setenv(name, "x")
+        with patch(
+            "src.routers.users.check_invite_acceptance_rate_limit",
+            return_value=(True, 0),
+        ), patch(
+            "src.routers.users.get_org_join_mechanism",
+            new_callable=AsyncMock,
+            return_value="inviteOnly",
+        ), patch(
+            "src.routers.users.create_user_with_invite",
+            new_callable=AsyncMock,
+            side_effect=HTTPException(status_code=418),
+        ) as with_invite:
+            await client.post("/api/v1/users/1/invite/abc", json=self.BODY)
+
+        with_invite.assert_awaited_once()

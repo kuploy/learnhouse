@@ -87,7 +87,8 @@ class HostingConfig(BaseModel):
 
 
 class MailingConfig(BaseModel):
-    email_provider: Literal["resend", "smtp", "hub", "none"]
+    # "proxy" posts to a hosting platform's sending address; "hub" is its older name.
+    email_provider: Literal["resend", "smtp", "proxy", "hub", "none"]
     system_email_address: str
     resend_api_key: Optional[str] = None
     smtp_host: Optional[str] = None

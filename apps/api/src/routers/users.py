@@ -17,6 +17,7 @@ from src.services.security.rate_limiting import (
     check_signup_email_rate_limit,
 )
 from src.services.orgs.orgs import get_org_join_mechanism
+from src.services.auth.kuploy import instance_is_the_sign_in
 from src.security.auth import get_current_user, get_authenticated_user
 from src.core.events.database import get_db_session
 from src.db.courses.courses import CourseRead
@@ -175,6 +176,18 @@ def _limit_signups(email: str) -> None:
         )
 
 
+def _refuse_password_signup() -> None:
+    """
+    FORK (kuploy-learnhouse#29): when a Kuploy instance is the sign-in, nobody
+    makes a password by signing up. Invite-code sign-up does not come here.
+    """
+    if instance_is_the_sign_in():
+        raise HTTPException(
+            status_code=403,
+            detail="Sign-up is closed here. Use the sign-in page.",
+        )
+
+
 @router.post(
     "/{org_id}",
     response_model=UserRead,
@@ -183,7 +196,7 @@ def _limit_signups(email: str) -> None:
     description="Create a user and attach them to the given organization. Rejected if the organization is invite-only — use the invite-code endpoint instead.",
     responses={
         200: {"description": "User created and attached to the organization.", "model": UserRead},
-        403: {"description": "Organization is invite-only; an invite code is required"},
+        403: {"description": "Organization is invite-only, or sign-up is closed"},
     },
 )
 async def api_create_user_with_orgid(
@@ -197,6 +210,7 @@ async def api_create_user_with_orgid(
     """
     Create User with Org ID
     """
+    _refuse_password_signup()
     _limit_signups(user_object.email)
 
     # TODO(fix) : This is temporary, logic should be moved to service
@@ -286,6 +300,7 @@ async def api_create_user_without_org(
     """
     Create User
     """
+    _refuse_password_signup()
     _limit_signups(user_object.email)
     return await create_user_without_org(request, db_session, current_user, user_object)
 

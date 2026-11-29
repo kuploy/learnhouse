@@ -21,35 +21,28 @@ import * as Form from '@radix-ui/react-form'
 
 interface SignUpClientProps {
   org: any
+  instanceIsTheSignIn: boolean
 }
 
 function SignUpClient(props: SignUpClientProps) {
   const { t } = useTranslation()
   const session = useLHSession() as any
-  const [joinMethod, setJoinMethod] = React.useState('open')
-  const [inviteCode, setInviteCode] = React.useState('')
-  const searchParams = useSearchParams()
-  const inviteCodeParam = searchParams.get('inviteCode')
-
-  useEffect(() => {
-    if (props.org.config) {
-      const config = props.org?.config?.config
-      const isV2 = config?.config_version?.startsWith('2')
-      const signupMode = isV2
-        ? config?.admin_toggles?.members?.signup_mode
-        : config?.features?.members?.signup_mode
-      setJoinMethod(signupMode || 'open')
-    }
-    if (inviteCodeParam) {
-      setInviteCode(inviteCodeParam)
-    }
-  }, [props.org, inviteCodeParam])
+  const inviteCode = useSearchParams().get('inviteCode') || ''
+  // FORK (kuploy-learnhouse#29): read during render, not in an effect, so an
+  // invite-only org is never 'open' for the one render that would redirect it.
+  const config = props.org?.config?.config
+  const joinMethod =
+    (config?.config_version?.startsWith('2')
+      ? config?.admin_toggles?.members?.signup_mode
+      : config?.features?.members?.signup_mode) || 'open'
 
   return (
     <AuthLayout org={props.org} welcomeText={t('auth.invited_to_join')}>
       {joinMethod == 'open' &&
         (session.status == 'authenticated' ? (
           <LoggedInJoinScreen inviteCode={inviteCode} org={props.org} />
+        ) : props.instanceIsTheSignIn ? (
+          <ToLogin />
         ) : (
           <div className="flex-1 flex flex-row">
             <OpenSignUpComponent />
@@ -69,6 +62,19 @@ function SignUpClient(props: SignUpClientProps) {
         ))}
     </AuthLayout>
   )
+}
+
+// FORK (kuploy-learnhouse#29): the instance is the sign-in, so there is no
+// password to make here. Waits until the session is known to be signed out.
+const ToLogin = () => {
+  const session = useLHSession() as any
+  const router = useRouter()
+
+  useEffect(() => {
+    if (session.status === 'unauthenticated') router.replace('/login')
+  }, [session.status, router])
+
+  return null
 }
 
 // FORK (kuploy-learnhouse#45): a member has nothing to join. An invite link is

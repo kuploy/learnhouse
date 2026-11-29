@@ -1,6 +1,7 @@
 import { getOrganizationContextInfo } from '@services/organizations/orgs'
 import { getOrgSlug } from '@services/org/orgResolution'
 import ForgotPasswordClient from './forgot'
+import { resolveKuploySignIn } from '@services/auth/kuploy'
 import { Metadata } from 'next'
 import OrgNotFound from '@components/Objects/StyledElements/Error/OrgNotFound'
 
@@ -48,7 +49,12 @@ const ForgotPasswordPage = async () => {
     return <OrgNotFound />
   }
 
-  return <ForgotPasswordClient org={org} />
+  return (
+    <ForgotPasswordClient
+      org={org}
+      instanceIsTheSignIn={resolveKuploySignIn().configured}
+    />
+  )
 }
 
 export default ForgotPasswordPage

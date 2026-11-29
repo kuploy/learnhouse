@@ -27,6 +27,8 @@ The signup mechanism is configured per-organization in the [organization setting
 
 If your instance offers a sign-in with the account of the Kuploy site that runs it, a new person who arrives that way joins an open-signup organization automatically, when the organization has room. On an instance with several organizations, it is the one they signed in from, when the browser passes it along. Signing in again does not add someone through open signup. Invite-only organizations still require an invitation.
 
+On such an instance, only invite-only organizations take new email-and-password sign-ups, with an invite code. The signup page of an open-signup organization sends signed-out visitors to the login page, even from a link that carries a code, so an email invitation to such an organization lands there too. Existing passwords keep working. "Forgot password" there sends a code only to the `admin` account created at installation; everyone else uses the sign-in page.
+
 <Callout>
 Choose invite-only signup for private or internal deployments where you want to control exactly who has access.
 </Callout>
