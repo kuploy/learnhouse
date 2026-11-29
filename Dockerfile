@@ -80,6 +80,7 @@ RUN apt-get update \
     && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
     && npm install -g pm2 \
+    && rm -rf /usr/include/node /usr/lib/node_modules/npm /usr/lib/node_modules/corepack /usr/bin/npm /usr/bin/npx /usr/bin/corepack \
     && apt-get purge -y gnupg \
     && apt-get autoremove -y \
     && apt-get clean \
@@ -97,11 +98,15 @@ COPY ./apps/api/uv.lock ./apps/api/pyproject.toml ./
 RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential \
     && pip install --no-cache-dir --upgrade pip uv \
-    && uv sync --no-dev \
+    && uv sync --no-dev --no-cache \
+    && pip uninstall -y pip \
     && apt-get purge -y build-essential \
     && apt-get autoremove -y \
     && apt-get clean \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* /root/.cache
+# `uv run` syncs before it runs. Without this it would fetch the dev group at
+# container start.
+ENV UV_NO_DEV=1
 COPY ./apps/api ./
 
 # Remove Enterprise Edition folder for public builds
