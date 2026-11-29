@@ -1,6 +1,5 @@
 import json
 import logging
-import os
 from typing import Literal, List, Optional, Union
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, Query
 from pydantic import BaseModel, EmailStr
@@ -18,7 +17,7 @@ from src.services.security.rate_limiting import (
     check_signup_email_rate_limit,
 )
 from src.services.orgs.orgs import get_org_join_mechanism
-from src.services.auth.kuploy import ISSUER_ENV, kuploy_sso_configured
+from src.services.auth.kuploy import instance_is_the_sign_in
 from src.security.auth import get_current_user, get_authenticated_user
 from src.core.events.database import get_db_session
 from src.db.courses.courses import CourseRead
@@ -182,7 +181,7 @@ def _refuse_password_signup() -> None:
     FORK (kuploy-learnhouse#29): when a Kuploy instance is the sign-in, nobody
     makes a password by signing up. Invite-code sign-up does not come here.
     """
-    if kuploy_sso_configured() and os.environ.get(ISSUER_ENV):
+    if instance_is_the_sign_in():
         raise HTTPException(
             status_code=403,
             detail="Sign-up is closed here. Use the sign-in page.",

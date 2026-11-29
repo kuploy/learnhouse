@@ -87,6 +87,11 @@ def kuploy_sso_configured() -> bool:
     return bool(os.environ.get(CLIENT_ID_ENV) and os.environ.get(CLIENT_SECRET_ENV))
 
 
+def instance_is_the_sign_in() -> bool:
+    """FORK (kuploy-learnhouse#29): the instance is wired up as the sign-in."""
+    return bool(kuploy_sso_configured() and os.environ.get(ISSUER_ENV))
+
+
 def decode_kuploy_id_token(id_token: str) -> dict:
     """
     Verify the instance's id_token and return its claims.

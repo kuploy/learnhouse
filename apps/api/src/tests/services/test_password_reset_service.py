@@ -733,3 +733,101 @@ class TestPasswordResetService:
             with pytest.raises(HTTPException) as exc351:
                 await send_reset_password_code_platform(mock_request, db, AnonymousUser(), regular_user.email)
         assert exc351.value.status_code == 500
+
+
+class TestResetWhenInstanceIsTheSignIn:
+    """FORK (kuploy-learnhouse#58)."""
+
+    @pytest.fixture(autouse=True)
+    def instance_sign_in(self):
+        with patch(
+            "src.services.users.password_reset.instance_is_the_sign_in",
+            return_value=True,
+        ):
+            yield
+
+    async def _send(self, kind, mock_request, db, org, email):
+        if kind == "org":
+            return await send_reset_password_code(
+                mock_request, db, AnonymousUser(), org.id, email
+            )
+        return await send_reset_password_code_platform(
+            mock_request, db, AnonymousUser(), email
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kind", ["org", "platform"])
+    @pytest.mark.parametrize(
+        "email", ["trainee@test.com", "other@test.com", "nobody@test.com"]
+    )
+    async def test_refused_before_any_email(self, mock_request, db, org, kind, email):
+        # As the instance sign-in creates it: no password.
+        await _make_user(
+            db,
+            id=701,
+            username="Trainee123456",
+            email="trainee@test.com",
+            user_uuid="user_trainee",
+            password="",
+        )
+        # A superadmin who is not `admin` is refused too.
+        other = await _make_user(
+            db,
+            id=702,
+            username="Other123456",
+            email="other@test.com",
+            user_uuid="user_other",
+        )
+        other.is_superadmin = True
+        db.add(other)
+        await db.commit()
+
+        redis_client = MagicMock()
+        with patch(
+            "src.services.users.password_reset.redis.Redis.from_url",
+            return_value=redis_client,
+        ), patch(
+            "src.services.users.password_reset.send_password_reset_email"
+        ) as send, patch(
+            "src.services.users.password_reset.send_password_reset_email_platform"
+        ) as send_platform:
+            with pytest.raises(HTTPException) as exc_info:
+                await self._send(kind, mock_request, db, org, email)
+
+        assert exc_info.value.status_code == 403
+        redis_client.set.assert_not_called()
+        send.assert_not_called()
+        send_platform.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kind", ["org", "platform"])
+    async def test_admin_still_gets_a_code(self, mock_request, db, org, kind):
+        admin = await _make_user(
+            db,
+            id=703,
+            username="admin",
+            email="owner@test.com",
+            user_uuid="user_owner",
+        )
+        admin.is_superadmin = True
+        db.add(admin)
+        await db.commit()
+
+        redis_client = MagicMock()
+        with patch(
+            "src.services.users.password_reset.redis.Redis.from_url",
+            return_value=redis_client,
+        ), patch(
+            "src.services.users.password_reset.send_password_reset_email",
+            return_value=True,
+        ) as send, patch(
+            "src.services.users.password_reset.send_password_reset_email_platform",
+            return_value=True,
+        ) as send_platform, patch(
+            "src.services.users.password_reset.get_email_brand",
+            return_value=None,
+        ):
+            await self._send(kind, mock_request, db, org, "owner@test.com")
+
+        redis_client.set.assert_called_once()
+        assert send.call_count + send_platform.call_count == 1

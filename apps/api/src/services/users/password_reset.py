@@ -13,6 +13,7 @@ from src.db.organizations import Organization, OrganizationRead
 from src.services.email.brand import get_email_brand
 from src.services.orgs.orgs import get_org_default_language
 from src.security.security import security_hash_password
+from src.services.auth.kuploy import instance_is_the_sign_in
 from config.config import get_learnhouse_config
 from src.services.users.emails import (
     send_password_reset_email,
@@ -65,6 +66,22 @@ def generate_secure_reset_code(length: int = 8) -> str:
     return ''.join(secrets.choice(alphabet) for _ in range(length))
 
 
+def _refuse_reset(user: User | None) -> None:
+    """
+    FORK (kuploy-learnhouse#58): when a Kuploy instance is the sign-in, only the
+    install's `admin` account resets a password. An unknown address gets the same
+    answer as any other account.
+    """
+    if not instance_is_the_sign_in():
+        return
+    if user and user.username == "admin" and user.is_superadmin:
+        return
+    raise HTTPException(
+        status_code=403,
+        detail="Password reset is closed here. Use the sign-in page.",
+    )
+
+
 async def send_reset_password_code(
     request: Request,
     db_session: AsyncSession,
@@ -108,6 +125,7 @@ async def send_reset_password_code(
     # Get user - SECURITY: Don't reveal if user exists or not
     statement = select(User).where(User.email == email)
     user = (await db_session.execute(statement)).scalars().first()
+    _refuse_reset(user)
 
     # SECURITY FIX: Always return success message to prevent user enumeration
     # Log the attempt for security monitoring
@@ -320,6 +338,7 @@ async def send_reset_password_code_platform(
     """
     statement = select(User).where(User.email == email)
     user = (await db_session.execute(statement)).scalars().first()
+    _refuse_reset(user)
 
     if not user:
         logging.info(f"Password reset requested for non-existent email: {email[:3]}***")
