@@ -9,8 +9,8 @@
  * collapsed it. For that round-trip the sign-up link was clickable, which is
  * the one thing the configured page exists to remove.
  *
- * Nothing here is async and nothing here is a secret: it is two environment
- * variables and a URL parse. So the login page's server component resolves it
+ * Nothing here is async and no secret is returned: it reads environment
+ * variables and parses a URL. So the login page's server component resolves it
  * and hands the answer down as a prop, and there is no second paint.
  *
  * The client ids and the secret stay server-side. `siteName` is the only
@@ -29,6 +29,15 @@ export function resolveKuploySignIn(): KuploySignIn {
   const issuer = process.env.LEARNHOUSE_KUPLOY_ISSUER
 
   if (!clientId || !issuer) return NOT_CONFIGURED
+
+  // The token route needs the secret too, so no button without it. Say which
+  // variable is missing, or the operator sees no button and no reason.
+  if (!process.env.LEARNHOUSE_KUPLOY_CLIENT_SECRET) {
+    console.warn(
+      'Kuploy sign-in is off: LEARNHOUSE_KUPLOY_CLIENT_SECRET is not set.'
+    )
+    return NOT_CONFIGURED
+  }
 
   let hostname: string
   try {
