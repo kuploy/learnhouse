@@ -232,3 +232,22 @@ class TestSignupClosedByInstance:
             await client.post("/api/v1/users/", json=self.BODY)
 
         without_org.assert_awaited_once()
+
+    async def test_invite_code_signup_stays(self, client, monkeypatch):
+        for name in self.ENV:
+            monkeypatch.setenv(name, "x")
+        with patch(
+            "src.routers.users.check_invite_acceptance_rate_limit",
+            return_value=(True, 0),
+        ), patch(
+            "src.routers.users.get_org_join_mechanism",
+            new_callable=AsyncMock,
+            return_value="inviteOnly",
+        ), patch(
+            "src.routers.users.create_user_with_invite",
+            new_callable=AsyncMock,
+            side_effect=HTTPException(status_code=418),
+        ) as with_invite:
+            await client.post("/api/v1/users/1/invite/abc", json=self.BODY)
+
+        with_invite.assert_awaited_once()
