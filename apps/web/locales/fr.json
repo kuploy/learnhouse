@@ -233,6 +233,7 @@
     "forgot_password_description": "Entrez votre email pour recevoir un lien de réinitialisation",
     "send_reset_link": "Envoyer le lien",
     "check_email_message": "Veuillez consulter vos emails",
+    "reset_use_sign_in_message": "Si ce compte peut être réinitialisé ici, un code a été envoyé. Sinon, utilisez la page de connexion.",
     "reset_password_title": "Réinitialiser le mot de passe",
     "reset_password_description": "Saisissez votre email et le code reçu",
     "reset_code": "Code de réinitialisation",
