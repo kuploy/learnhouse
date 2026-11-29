@@ -457,16 +457,8 @@ const LoginClient = (props: LoginClientProps) => {
             )}
           </div>
 
-          {/* FORK (kuploy-cloud#1443): no sign-up LINK when the instance is the
-              sign-in — the page is not blocked. `/signup` still serves
-              `OpenSignup` with a password field to anyone who types the
-              address, and `signup.tsx` defaults `joinMethod` to 'open' when
-              the org set no `signup_mode`. All this removes is the invitation
-              to make a second credential: a trainee needs no account here,
-              because `signWithKuploy` creates their row on first sign-in
-              (`apps/api/src/services/auth/kuploy.py:168`). Blocking the page
-              outright is a decision about every org on the deployment, not
-              about this card, so it is not made here. */}
+          {/* FORK (kuploy-cloud#1443): no sign-up link when the instance is the
+              sign-in. `/signup` itself sends people back here (kuploy-learnhouse#29). */}
           {!instanceIsTheSignIn && (
           <p className="text-center text-gray-600 mt-6">
             {t('auth.no_account')}{' '}

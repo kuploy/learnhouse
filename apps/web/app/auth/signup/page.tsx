@@ -2,6 +2,7 @@ import { Metadata } from 'next'
 import { getOrganizationContextInfo } from '@services/organizations/orgs'
 import { getOrgSlug } from '@services/org/orgResolution'
 import SignUpClient from './signup'
+import { resolveKuploySignIn } from '@services/auth/kuploy'
 import { Suspense } from 'react'
 import PageLoading from '@components/Objects/Loaders/PageLoading'
 import OrgNotFound from '@components/Objects/StyledElements/Error/OrgNotFound'
@@ -47,7 +48,10 @@ const SignUp = async () => {
   return (
     <>
       <Suspense fallback={<PageLoading />}>
-        <SignUpClient org={org} />
+        <SignUpClient
+          org={org}
+          instanceIsTheSignIn={resolveKuploySignIn().configured}
+        />
       </Suspense>
     </>
   )
