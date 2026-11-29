@@ -113,6 +113,8 @@ If your Academy runs as an application on [Kuploy](https://kuploy.app), you chan
 
 1. Open the application. Under **General**, in the **Provider** section, open **Docker**. Note the current **Docker Image** value: it is your way back.
 2. Set **Docker Image** to the build you want, with its digest: `ghcr.io/kuploy/learnhouse-app:main-<commit>@sha256:<digest>`. The [package page](https://github.com/orgs/kuploy/packages/container/package/learnhouse-app) lists both. Press **Save**.
+
+   A digest pins your Academy to that exact build. Newer builds are not picked up, automatically or by **Redeploy**, until **Docker Image** names a moving tag such as `ghcr.io/kuploy/learnhouse-app:main` again. Nothing tells you this has happened.
 3. Press **Redeploy** on the application.
 4. Wait until the app is healthy, then open your Academy and check for something only the new version has. A finished deployment alone does not show that the new version is serving.
 
