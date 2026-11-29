@@ -66,20 +66,22 @@ def generate_secure_reset_code(length: int = 8) -> str:
     return ''.join(secrets.choice(alphabet) for _ in range(length))
 
 
-def _refuse_reset(user: User | None) -> None:
+# FORK (kuploy-learnhouse#58): the one answer every address gets when a Kuploy
+# instance is the sign-in, so it does not say which account can reset.
+SIGN_IN_RESET_ANSWER = (
+    "If this account can reset here, a code has been sent. "
+    "Otherwise use the sign-in page."
+)
+
+
+def _may_reset(user: User | None) -> bool:
     """
     FORK (kuploy-learnhouse#58): when a Kuploy instance is the sign-in, only the
-    install's `admin` account resets a password. An unknown address gets the same
-    answer as any other account.
+    install's `admin` account resets a password.
     """
     if not instance_is_the_sign_in():
-        return
-    if user and user.username == "admin" and user.is_superadmin:
-        return
-    raise HTTPException(
-        status_code=403,
-        detail="Password reset is closed here. Use the sign-in page.",
-    )
+        return True
+    return bool(user and user.username == "admin" and user.is_superadmin)
 
 
 async def send_reset_password_code(
@@ -125,7 +127,8 @@ async def send_reset_password_code(
     # Get user - SECURITY: Don't reveal if user exists or not
     statement = select(User).where(User.email == email)
     user = (await db_session.execute(statement)).scalars().first()
-    _refuse_reset(user)
+    if not _may_reset(user):
+        return SIGN_IN_RESET_ANSWER
 
     # SECURITY FIX: Always return success message to prevent user enumeration
     # Log the attempt for security monitoring
@@ -201,6 +204,8 @@ async def send_reset_password_code(
         )
 
     logging.info(f"Password reset code sent to user: {user.user_uuid}")
+    if instance_is_the_sign_in():
+        return SIGN_IN_RESET_ANSWER
     return "If an account with that email exists, a reset code has been sent"
 
 
@@ -247,6 +252,12 @@ async def change_password_with_reset_code(
     # Get user - SECURITY: Use generic error message
     statement = select(User).where(User.email == email)
     user = (await db_session.execute(statement)).scalars().first()
+
+    if not _may_reset(user):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid or expired reset code",
+        )
 
     # SECURITY FIX: Generic error message to prevent enumeration
     if not user:
@@ -338,7 +349,8 @@ async def send_reset_password_code_platform(
     """
     statement = select(User).where(User.email == email)
     user = (await db_session.execute(statement)).scalars().first()
-    _refuse_reset(user)
+    if not _may_reset(user):
+        return SIGN_IN_RESET_ANSWER
 
     if not user:
         logging.info(f"Password reset requested for non-existent email: {email[:3]}***")
@@ -384,6 +396,8 @@ async def send_reset_password_code_platform(
         )
 
     logging.info(f"Password reset code sent to user: {user.user_uuid}")
+    if instance_is_the_sign_in():
+        return SIGN_IN_RESET_ANSWER
     return "If an account with that email exists, a reset code has been sent"
 
 
@@ -417,6 +431,12 @@ async def change_password_with_reset_code_platform(
 
     statement = select(User).where(User.email == email)
     user = (await db_session.execute(statement)).scalars().first()
+
+    if not _may_reset(user):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid or expired reset code",
+        )
 
     if not user:
         logging.warning(f"Password change attempted for non-existent email: {email[:3]}***")

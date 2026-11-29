@@ -13,6 +13,7 @@ from sqlmodel import select
 from src.db.users import AnonymousUser, User
 from src.security.security import security_hash_password, security_verify_password
 from src.services.users.password_reset import (
+    SIGN_IN_RESET_ANSWER,
     _get_redis_connection,
     change_password_with_reset_code,
     change_password_with_reset_code_platform,
@@ -760,7 +761,7 @@ class TestResetWhenInstanceIsTheSignIn:
     @pytest.mark.parametrize(
         "email", ["trainee@test.com", "other@test.com", "nobody@test.com"]
     )
-    async def test_refused_before_any_email(self, mock_request, db, org, kind, email):
+    async def test_no_code_and_no_email(self, mock_request, db, org, kind, email):
         # As the instance sign-in creates it: no password.
         await _make_user(
             db,
@@ -791,10 +792,9 @@ class TestResetWhenInstanceIsTheSignIn:
         ) as send, patch(
             "src.services.users.password_reset.send_password_reset_email_platform"
         ) as send_platform:
-            with pytest.raises(HTTPException) as exc_info:
-                await self._send(kind, mock_request, db, org, email)
+            answer = await self._send(kind, mock_request, db, org, email)
 
-        assert exc_info.value.status_code == 403
+        assert answer == SIGN_IN_RESET_ANSWER
         redis_client.set.assert_not_called()
         send.assert_not_called()
         send_platform.assert_not_called()
@@ -827,7 +827,77 @@ class TestResetWhenInstanceIsTheSignIn:
             "src.services.users.password_reset.get_email_brand",
             return_value=None,
         ):
-            await self._send(kind, mock_request, db, org, "owner@test.com")
+            answer = await self._send(kind, mock_request, db, org, "owner@test.com")
 
+        # The same words as everybody else.
+        assert answer == SIGN_IN_RESET_ANSWER
         redis_client.set.assert_called_once()
         assert send.call_count + send_platform.call_count == 1
+
+    async def _change(self, kind, mock_request, db, org, email):
+        # A code that is already in Redis, as one issued before this rule is.
+        redis_client = MagicMock()
+        redis_client.get.return_value = json.dumps(
+            {"reset_code_expires": int(datetime.now().timestamp()) + 600}
+        )
+        with patch(
+            "src.services.users.password_reset.redis.Redis.from_url",
+            return_value=redis_client,
+        ):
+            if kind == "org":
+                return await change_password_with_reset_code(
+                    mock_request,
+                    db,
+                    AnonymousUser(),
+                    "NewPass123!",
+                    org.id,
+                    email,
+                    "abc12345",
+                )
+            return await change_password_with_reset_code_platform(
+                mock_request, db, AnonymousUser(), "NewPass123!", email, "abc12345"
+            )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kind", ["org", "platform"])
+    @pytest.mark.parametrize("email", ["trainee@test.com", "nobody@test.com"])
+    async def test_earlier_code_sets_no_password(
+        self, mock_request, db, org, kind, email
+    ):
+        trainee = await _make_user(
+            db,
+            id=704,
+            username="Trainee123456",
+            email="trainee@test.com",
+            user_uuid="user_trainee",
+            password="",
+        )
+
+        with pytest.raises(HTTPException) as exc_info:
+            await self._change(kind, mock_request, db, org, email)
+
+        assert exc_info.value.status_code == 400
+        assert exc_info.value.detail == "Invalid or expired reset code"
+        await db.refresh(trainee)
+        assert trainee.password == ""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kind", ["org", "platform"])
+    async def test_admin_code_still_changes_the_password(
+        self, mock_request, db, org, kind
+    ):
+        admin = await _make_user(
+            db,
+            id=705,
+            username="admin",
+            email="owner@test.com",
+            user_uuid="user_owner",
+        )
+        admin.is_superadmin = True
+        db.add(admin)
+        await db.commit()
+
+        await self._change(kind, mock_request, db, org, "owner@test.com")
+
+        await db.refresh(admin)
+        assert security_verify_password("NewPass123!", admin.password)

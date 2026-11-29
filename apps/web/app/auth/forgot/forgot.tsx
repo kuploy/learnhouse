@@ -28,9 +28,10 @@ const validate = (values: any, t: any) => {
 
 interface ForgotPasswordClientProps {
     org: any
+    instanceIsTheSignIn: boolean
 }
 
-function ForgotPasswordClient({ org }: ForgotPasswordClientProps) {
+function ForgotPasswordClient({ org, instanceIsTheSignIn }: ForgotPasswordClientProps) {
     const { t } = useTranslation();
     const { track } = useLHAnalytics('public')
     const [isSubmitting, setIsSubmitting] = React.useState(false)
@@ -52,7 +53,12 @@ function ForgotPasswordClient({ org }: ForgotPasswordClientProps) {
             let res = await sendResetLink(values.email, org?.id)
             if (res.status == 200) {
                 track(AnalyticsEvent.PasswordResetLinkRequested, { success: true })
-                setMessage(res.data + ', ' + t('auth.check_email_message'))
+                // FORK (kuploy-learnhouse#58): most people get no email here.
+                setMessage(
+                    instanceIsTheSignIn
+                        ? t('auth.reset_use_sign_in_message')
+                        : res.data + ', ' + t('auth.check_email_message')
+                )
                 setShowMessage(true)
                 setIsSubmitting(false)
             } else {
