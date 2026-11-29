@@ -107,6 +107,21 @@ Backups are named `db-pre-upgrade-{timestamp}.sql.gz` when created by `update`, 
 Uploaded files stored on the filesystem (in the `learnhouse_content_*` Docker volume) are **not** included in the database backup. To back up uploaded files, use `docker volume export` or a volume-level snapshot provided by your hosting platform.
 </Callout>
 
+## Running on Kuploy
+
+If your Academy runs as an application on [Kuploy](https://kuploy.app), you change its version in the dashboard instead of with the commands above.
+
+1. Open the application. Under **General**, in the **Provider** section, open **Docker**. Note the current **Docker Image** value: it is your way back.
+2. Set **Docker Image** to the build you want, with its digest: `ghcr.io/kuploy/learnhouse-app:main-<commit>@sha256:<digest>`. The [package page](https://github.com/orgs/kuploy/packages/container/package/learnhouse-app) lists both. Press **Save**.
+3. Press **Redeploy** on the application.
+4. Wait until the app is healthy, then open your Academy and check for something only the new version has. A finished deployment alone does not show that the new version is serving.
+
+To **roll back**, put the old value back, press **Save**, then **Redeploy**. If the old value ended in `:main` with no digest, it does not say which build ran: pick an earlier `main-<commit>` build.
+
+<Callout type="warning">
+Putting an older image back does not undo changes a newer version made to the database. Take a backup before you update.
+</Callout>
+
 ## Checking for Updates
 
 The CLI automatically checks for a new version each time you run a command and prints a notice if one is available.

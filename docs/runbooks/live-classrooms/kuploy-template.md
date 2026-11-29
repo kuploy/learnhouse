@@ -10,11 +10,15 @@ Template:
 
 ## Roll back a bad deploy
 
+To pin a new image, or put an earlier one back, from the dashboard, follow
+[Running on Kuploy](../../content/self-hosting/maintenance/updates.mdx#running-on-kuploy).
+The rest of this section is for when you work on the cluster directly.
+
 In the commands, `<ns>` is the deployment's namespace (`project-<org>`) and
 `<name>` is its deployment, found with `kubectl -n <ns> get deploy`.
 
 1. **Testing a branch build?** Use the dashboard **Redeploy**. It puts back the
-   image the stack spec pins.
+   image named in the application's **Docker Image** setting.
 2. **Is the pinned image itself bad?** Find what was serving before. List the
    deployment's revisions; the highest number is the current one:
 
@@ -40,8 +44,8 @@ In the commands, `<ns>` is the deployment's namespace (`project-<org>`) and
    kubectl -n <ns> rollout status deploy/<name>
    ```
 
-   This is a stopgap. A **Redeploy** brings the bad image back until the stack
-   spec pins the good one.
+   This is a stopgap. A **Redeploy** brings the bad image back until the
+   application's **Docker Image** setting names the good one.
 
 ## Prerequisites
 
@@ -157,9 +161,9 @@ its image, point the deployment at it, then use **Redeploy** to go back.
    `kubectl -n project-<org> rollout restart deploy/learnhouse-app-<hash>`.
 
 3. **Roll back** once done: use the dashboard **Redeploy**. It resets the
-   image to whatever the stack spec pins.
+   image to the application's **Docker Image** setting.
 
-> This `set image` is a **manual override** outside the kuploy stack spec. A
-> dashboard **Redeploy** (or any stack reconcile) undoes it, so it's for testing
+> This `set image` is a **manual override** that kuploy does not record. A
+> dashboard **Redeploy** undoes it, so it's for testing
 > only. The same steps apply to `learnhouse-docs` (swap the deployment name and
 > `ghcr.io/kuploy/learnhouse-docs`).
