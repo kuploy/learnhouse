@@ -159,9 +159,11 @@ export const OrgMenu = (props: any) => {
                   {org?.logo_image ? (
                     <img
                       src={`${getOrgLogoMediaDirectory(org.org_uuid, org?.logo_image)}`}
-                      alt="Learnhouse"
+                      alt={org.name}
                       style={{ width: 'auto', height: '100%' }}
-                      className="rounded-md"
+                      // FORK: a white chip, as on the auth pages, so a dark logo reads on a
+                      // tinted bar. A light logo does not show: upload a dark one.
+                      className="rounded-md bg-white p-1.5"
                     />
                   ) : (
                     <LearnHouseLogo logoFilter={colors.logoFilter} />
