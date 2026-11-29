@@ -159,9 +159,10 @@ export const OrgMenu = (props: any) => {
                   {org?.logo_image ? (
                     <img
                       src={`${getOrgLogoMediaDirectory(org.org_uuid, org?.logo_image)}`}
-                      alt="Learnhouse"
+                      alt={org.name}
                       style={{ width: 'auto', height: '100%' }}
-                      className="rounded-md"
+                      // FORK: a white chip keeps any logo readable on a tinted bar.
+                      className="rounded-md bg-white px-1.5 py-0.5"
                     />
                   ) : (
                     <LearnHouseLogo logoFilter={colors.logoFilter} />
