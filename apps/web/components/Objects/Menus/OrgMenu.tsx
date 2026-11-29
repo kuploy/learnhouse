@@ -162,7 +162,7 @@ export const OrgMenu = (props: any) => {
                       alt={org.name}
                       style={{ width: 'auto', height: '100%' }}
                       // FORK: a white chip keeps any logo readable on a tinted bar.
-                      className="rounded-md bg-white px-1.5 py-0.5"
+                      className="rounded-md bg-white p-0.5"
                     />
                   ) : (
                     <LearnHouseLogo logoFilter={colors.logoFilter} />
