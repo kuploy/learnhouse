@@ -397,6 +397,34 @@ class TestEmailUtilsService:
             "html": "<p>Body</p>",
         }
 
+    @pytest.mark.parametrize("name", ["proxy", "hub"])
+    def test_both_names_reach_the_proxy(self, name):
+        with patch(
+            "src.services.email.utils.get_learnhouse_config",
+            return_value=_config(email_provider=name),
+        ), patch(
+            "src.services.email.utils._send_email_hub", return_value={"id": "1"}
+        ) as send:
+            assert send_email("to@test.com", "Hello", "<p>Body</p>") == {"id": "1"}
+
+        send.assert_called_once()
+
+    def test_unknown_name_sends_nothing(self, caplog):
+        with patch(
+            "src.services.email.utils.get_learnhouse_config",
+            return_value=_config(email_provider="proxi"),
+        ), patch("src.services.email.utils._send_email_hub") as send:
+            assert send_email("to@test.com", "Hello", "<p>Body</p>") is None
+
+        send.assert_not_called()
+        assert "No email provider configured" in caplog.text
+
+    @pytest.mark.parametrize("name", ["proxy", "hub"])
+    def test_config_accepts_both_names(self, name, monkeypatch):
+        monkeypatch.setenv("LEARNHOUSE_EMAIL_PROVIDER", name)
+        with patch("config.config.load_dotenv"):
+            assert get_learnhouse_config().mailing_config.email_provider == name
+
     def test_send_email_hub_rejection_raises_503(self):
         response = Mock(status_code=401, text="unauthorized")
         with patch(

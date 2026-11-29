@@ -237,7 +237,8 @@ def send_email(to: EmailStr, subject: str, body: str, from_name: str | None = No
         logger.error("Refusing to send email: invalid recipient %r", to)
         raise HTTPException(status_code=400, detail="Invalid recipient email address")
 
-    if mailing.email_provider == "hub":
+    # FORK (kuploy-learnhouse#19): "hub" is the older name and stays accepted.
+    if mailing.email_provider in ("proxy", "hub"):
         return _send_email_hub(to_addr, subject, body, mailing)
     elif mailing.email_provider == "smtp":
         # formataddr encodes a non-ASCII name on its own; a plain header string
