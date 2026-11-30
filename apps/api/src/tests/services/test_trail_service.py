@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import HTTPException
+from sqlmodel import select
 
 from src.db.courses.activities import Activity, ActivitySubTypeEnum, ActivityTypeEnum
 from src.db.courses.courses import Course
@@ -370,7 +371,7 @@ class TestTrailService:
         assert mock_webhooks.await_count == 1
 
     @pytest.mark.asyncio
-    async def test_add_course_to_trail_rejects_missing_trail(
+    async def test_reading_creates_no_trail_but_starting_a_course_does(
         self, db, org, admin_user, mock_request
     ):
         course = await _make_course(
@@ -381,15 +382,25 @@ class TestTrailService:
             name="Course Without Trail",
         )
 
-        with pytest.raises(HTTPException) as exc_info:
-            await add_course_to_trail(
-                mock_request,
-                admin_user,
-                course.course_uuid,
-                db,
+        read = await get_user_trail_with_orgid(mock_request, admin_user, org.id, db)
+        after_read = (await db.execute(select(Trail))).scalars().all()
+
+        with patch(
+            "src.services.trail.trail.track", new_callable=AsyncMock
+        ), patch(
+            "src.services.trail.trail.dispatch_webhooks", new_callable=AsyncMock
+        ), patch(
+            "src.services.trail.trail.check_resource_access", new_callable=AsyncMock
+        ):
+            started = await add_course_to_trail(
+                mock_request, admin_user, course.course_uuid, db
             )
 
-        assert exc_info.value.status_code == 404
+        assert read.id is None
+        assert read.runs == []
+        assert after_read == []
+        assert started.id is not None
+        assert len(started.runs) == 1
 
     @pytest.mark.asyncio
     async def test_remove_course_from_trail_deletes_course_steps_and_checks_missing_trail(

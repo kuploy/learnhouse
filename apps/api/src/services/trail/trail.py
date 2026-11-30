@@ -196,13 +196,12 @@ async def get_user_trail_with_orgid(
             detail="Anonymous users cannot access this endpoint",
         )
 
-    trail = await check_trail_presence(
-        org_id=org_id,
-        user_id=user.id,
-        request=request,
-        user=user,
-        db_session=db_session,
-    )
+    statement = select(Trail).where(Trail.org_id == org_id, Trail.user_id == user.id)
+    trail = (await db_session.execute(statement)).scalars().first()
+
+    # FORK: a read must not create the learner's trail.
+    if not trail:
+        return TrailRead(org_id=org_id, user_id=user.id, runs=[])
 
     statement = select(TrailRun).where(TrailRun.trail_id == trail.id)
     trail_runs_raw = (await db_session.execute(statement)).scalars().all()
@@ -455,15 +454,13 @@ async def add_course_to_trail(
             status_code=status.HTTP_400_BAD_REQUEST, detail="TrailRun already exists"
         )
 
-    statement = select(Trail).where(
-        Trail.org_id == course.org_id, Trail.user_id == user.id
+    trail = await check_trail_presence(
+        org_id=course.org_id,
+        user_id=user.id,
+        request=request,
+        user=user,
+        db_session=db_session,
     )
-    trail = (await db_session.execute(statement)).scalars().first()
-
-    if not trail:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, detail="Trail not found"
-        )
 
     statement = select(TrailRun).where(
         TrailRun.trail_id == trail.id, TrailRun.course_id == course.id, TrailRun.user_id == user.id
