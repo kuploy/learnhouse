@@ -1,8 +1,8 @@
 import { useCourse } from '@components/Contexts/CourseContext'
 import { useOrg } from '@components/Contexts/OrgContext'
-import { updateCourseThumbnail } from '@services/courses/courses'
+import { updateCourse, updateCourseThumbnail } from '@services/courses/courses'
 import { getCourseThumbnailMediaDirectory } from '@services/media/media'
-import { ArrowBigUpDash, UploadCloud, Image as ImageIcon, Video } from 'lucide-react'
+import { ArrowBigUpDash, UploadCloud, Image as ImageIcon, Video, Trash2 } from 'lucide-react'
 import { useLHSession } from '@components/Contexts/LHSessionContext'
 import React, { useState, useEffect, useRef } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
@@ -36,6 +36,7 @@ function ThumbnailUpdate({ thumbnailType }: ThumbnailUpdateProps) {
   const queryClient = useQueryClient()
   const [localThumbnail, setLocalThumbnail] = useState<{ file: File; url: string; type: 'image' | 'video' } | null>(null)
   const [isLoading, setIsLoading] = useState(false)
+  const [isRemoving, setIsRemoving] = useState(false)
   const [showUnsplashPicker, setShowUnsplashPicker] = useState(false)
   const [activeTab, setActiveTab] = useState<TabType>('image')
   const withUnpublishedActivities = course ? course.withUnpublishedActivities : false
@@ -128,9 +129,59 @@ function ThumbnailUpdate({ thumbnailType }: ThumbnailUpdateProps) {
       const blobUrl = URL.createObjectURL(file);
       setLocalThumbnail({ file, url: blobUrl, type: 'image' });
       await updateThumbnail(file, 'image');
-    } catch (err) {
+    } catch (_err) {
       showError('Failed to process Unsplash image');
       setIsLoading(false);
+    }
+  }
+
+  // FORK: the editor is mounted with withUnpublishedActivities, and that variant of the
+  // course query uses a raw key, so invalidating only the canonical one leaves the preview
+  // showing the cover that was just replaced or removed.
+  const refreshCourse = async () => {
+    const cleanUuid = course.courseStructure.course_uuid.replace('course_', '')
+    await queryClient.invalidateQueries({ queryKey: queryKeys.courses.meta(cleanUuid) })
+    if (withUnpublishedActivities) {
+      await queryClient.invalidateQueries({ queryKey: ['course', cleanUuid, 'meta', 'withUnpublished'] })
+    }
+    await queryClient.invalidateQueries({ queryKey: queryKeys.courses.list(org.slug) })
+  }
+
+  // FORK: removing a cover needs no upload, so an operator can take a wrong or sensitive
+  // image off a public listing even while object storage is read-only. The course keeps the
+  // other kind of cover if it has one, and falls back to the placeholder otherwise.
+  const removeThumbnail = async (type: 'image' | 'video') => {
+    setIsRemoving(true)
+    setIsLoading(true)
+    try {
+      const hasVideo = Boolean(course.courseStructure.thumbnail_video)
+      const payload =
+        type === 'image'
+          ? { thumbnail_image: '', thumbnail_type: hasVideo ? 'video' : 'image' }
+          : { thumbnail_video: '', thumbnail_type: 'image' }
+
+      const res = await updateCourse(
+        course.courseStructure.course_uuid,
+        payload,
+        session.data?.tokens?.access_token
+      )
+
+      if (res.success === false) {
+        showError(res.HTTPmessage)
+        return
+      }
+
+      setLocalThumbnail(null)
+      await refreshCourse()
+      toast.success(t('dashboard.courses.general.thumbnail.removed'), {
+        duration: 3000,
+        position: 'top-center',
+      })
+    } catch (_err) {
+      showError(t('dashboard.courses.general.thumbnail.remove_failed'))
+    } finally {
+      setIsLoading(false)
+      setIsRemoving(false)
     }
   }
 
@@ -147,10 +198,7 @@ function ThumbnailUpdate({ thumbnailType }: ThumbnailUpdateProps) {
         session.data?.tokens?.access_token
       );
       
-      // Invalidate course meta cache
-      const cleanUuid = course.courseStructure.course_uuid.replace('course_', '')
-      await queryClient.invalidateQueries({ queryKey: queryKeys.courses.meta(cleanUuid) })
-      await queryClient.invalidateQueries({ queryKey: queryKeys.courses.list(org.slug) })
+      await refreshCourse()
       await new Promise((r) => setTimeout(r, 1500));
 
       if (res.success === false) {
@@ -162,7 +210,7 @@ function ThumbnailUpdate({ thumbnailType }: ThumbnailUpdateProps) {
           position: 'top-center',
         });
       }
-    } catch (err) {
+    } catch (_err) {
       showError('Failed to update thumbnail');
     } finally {
       setIsLoading(false);
@@ -246,7 +294,7 @@ function ThumbnailUpdate({ thumbnailType }: ThumbnailUpdateProps) {
         <div className="flex justify-center items-center mt-4">
           <div className="font-medium text-sm text-green-800 bg-green-50 rounded-full px-4 py-2 flex items-center">
             <ArrowBigUpDash size={16} className="mr-2 animate-bounce" />
-            Uploading...
+            {isRemoving ? t('dashboard.courses.general.thumbnail.removing') : 'Uploading...'}
           </div>
         </div>
       );
@@ -278,6 +326,16 @@ function ThumbnailUpdate({ thumbnailType }: ThumbnailUpdateProps) {
             <ImageIcon size={16} />
             {t('dashboard.courses.general.thumbnail.gallery')}
           </button>
+          {course.courseStructure.thumbnail_image && (
+            <button
+              type="button"
+              className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-red-700 bg-white border border-gray-200 rounded-lg hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-red-500"
+              onClick={() => removeThumbnail('image')}
+            >
+              <Trash2 size={16} />
+              {t('dashboard.courses.general.thumbnail.remove')}
+            </button>
+          )}
         </div>
       );
     }
@@ -299,6 +357,16 @@ function ThumbnailUpdate({ thumbnailType }: ThumbnailUpdateProps) {
           <Video size={16} />
           {t('dashboard.courses.general.thumbnail.upload_video')}
         </button>
+        {course.courseStructure.thumbnail_video && (
+          <button
+            type="button"
+            className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-red-700 bg-white border border-gray-200 rounded-lg hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-red-500"
+            onClick={() => removeThumbnail('video')}
+          >
+            <Trash2 size={16} />
+            {t('dashboard.courses.general.thumbnail.remove')}
+          </button>
+        )}
       </div>
     );
   };
