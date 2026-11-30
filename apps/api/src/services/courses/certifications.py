@@ -548,7 +548,21 @@ async def get_certificate_by_user_certification_uuid(
 
     # No RBAC check - allow anyone to access certificates by UUID
 
+    # FORK (kuploy): the certificate names its holder. Names only, never the email field,
+    # and the username only for a holder who has no name, never one that looks like an email.
+    from src.db.users import User
+    holder = (await db_session.execute(
+        select(User).where(User.id == certificate_user.user_id)
+    )).scalars().first()
+
     return {
+        "user": {
+            "first_name": holder.first_name,
+            "last_name": holder.last_name,
+            "username": None
+            if holder.first_name or holder.last_name or "@" in holder.username
+            else holder.username,
+        } if holder else None,
         "certificate_user": CertificateUserRead(**certificate_user.model_dump()),
         "certification": CertificationRead(**certification.model_dump()),
         "course": {

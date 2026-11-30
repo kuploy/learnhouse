@@ -45,6 +45,7 @@ from src.db.user_organizations import UserOrganization
 from src.security.rbac.constants import ADMIN_ROLE_ID
 from src.security.security import security_hash_password, security_verify_password
 from src.services.security.password_validation import validate_password_complexity
+from src.services.security.rate_limiting import enforce_signup_total_rate_limit
 from src.services.analytics.analytics import track
 from src.services.analytics import events as analytics_events
 from src.services.webhooks.dispatch import dispatch_webhooks
@@ -142,6 +143,11 @@ async def create_user(
         if key not in _PROTECTED_FIELDS:
             setattr(user, key, value)
 
+    # FORK (kuploy): counted here, after every refusal, so only a sign-up that is
+    # about to create an account and send an email uses up the total.
+    if not is_oauth:
+        enforce_signup_total_rate_limit()
+
     # Add user to database
     db_session.add(user)
     await db_session.commit()
@@ -226,8 +232,6 @@ async def create_user_with_invite(
 
     # Usage check
     await check_limits_with_usage("members", org_id, db_session)
-
-
 
     user = await create_user(request, db_session, current_user, user_object, org_id, signup_provider="invite")
 
@@ -340,6 +344,11 @@ async def create_user_without_org(
     for key, value in user_data.items():
         if key not in _PROTECTED_FIELDS:
             setattr(user, key, value)
+
+    # FORK (kuploy): counted here, after every refusal, so only a sign-up that is
+    # about to create an account and send an email uses up the total.
+    if not is_oauth:
+        enforce_signup_total_rate_limit()
 
     # Add user to database
     db_session.add(user)

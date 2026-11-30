@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 
 import { resolveKuploySignIn } from "../services/auth/kuploy.ts";
+import { hadSession } from "../lib/auth/events.ts";
 
 const ENV = {
   LEARNHOUSE_KUPLOY_CLIENT_ID: "academy-sso",
@@ -34,5 +35,22 @@ describe("resolveKuploySignIn", () => {
     expect(resolveKuploySignIn().configured).toBe(false);
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
+  });
+});
+
+describe("hadSession", () => {
+  test("a signed-out visitor has no session to expire", () => {
+    expect(hadSession("", false)).toBe(false);
+    expect(hadSession("theme=dark; NOT_LH_session=1", false)).toBe(false);
+  });
+
+  // document.cookie carries no Domain, so both ways the server writes it read the same.
+  test("the marker cookie counts, wherever it sits", () => {
+    expect(hadSession("LH_session=1", false)).toBe(true);
+    expect(hadSession("theme=dark; LH_session=1", false)).toBe(true);
+  });
+
+  test("a tab that was signed in counts after the cookie went away", () => {
+    expect(hadSession("", true)).toBe(true);
   });
 });

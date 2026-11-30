@@ -1433,7 +1433,14 @@
     "continuing_education": "Continuing Education",
     "workshop_attendance": "Workshop Attendance",
     "specialization": "Specialization",
-    "dedication_message": "Your dedication and hard work have paid off. You've mastered all the content in this course."
+    "dedication_message": "Your dedication and hard work have paid off. You've mastered all the content in this course.",
+    "completion_title": "Certificate of completion",
+    "has_completed": "has completed the course",
+    "date": "Date",
+    "number": "Certificate number",
+    "scan_to_check": "Scan to check this certificate",
+    "learner_name": "Learner name",
+    "course_name": "Course name"
   },
   "search": {
     "search_placeholder": "Search courses, users, folders...",
