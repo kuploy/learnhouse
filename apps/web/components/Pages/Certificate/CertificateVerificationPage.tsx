@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { getCertificateByUuid } from '@services/courses/certifications';
-import CertificatePreview from '@components/Dashboard/Pages/Course/EditCourseCertification/CertificatePreview';
+import CertificatePreview, { learnerName } from '@components/Dashboard/Pages/Course/EditCourseCertification/CertificatePreview';
 import { Shield, CheckCircle, XCircle, AlertTriangle, ArrowLeft } from 'lucide-react';
 import Link from 'next/link';
 import { getUriWithOrg } from '@services/config/config';
@@ -190,16 +190,11 @@ const CertificateVerificationPage: React.FC<CertificateVerificationPageProps> = 
               <div className="max-w-2xl mx-auto" id="certificate-preview">
                 <CertificatePreview
                   certificationName={certificateData.certification.config.certification_name}
-                  certificationDescription={certificateData.certification.config.certification_description}
-                  certificationType={certificateData.certification.config.certification_type}
                   certificatePattern={certificateData.certification.config.certificate_pattern}
                   certificateInstructor={certificateData.certification.config.certificate_instructor}
                   certificateId={certificateData.certificate_user.user_certification_uuid}
-                  awardedDate={new Date(certificateData.certificate_user.created_at).toLocaleDateString('en-US', {
-                    year: 'numeric',
-                    month: 'long',
-                    day: 'numeric'
-                  })}
+                  awardedAt={certificateData.certificate_user.created_at}
+                  learner={learnerName(certificateData.user)}
                   qrCodeLink={qrCodeLink}
                 />
               </div>
