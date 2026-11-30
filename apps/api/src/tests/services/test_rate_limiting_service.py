@@ -14,6 +14,7 @@ from src.services.security.rate_limiting import (
     check_rate_limit,
     check_refresh_rate_limit,
     check_signup_email_rate_limit,
+    enforce_signup_total_rate_limit,
     check_signup_rate_limit,
     check_verification_resend_rate_limit,
     get_client_ip,
@@ -315,3 +316,29 @@ def test_email_based_wrappers_lowercase_inputs(func, input_value, expected_key):
     assert retry_after == 33
     mock_check.assert_called_once()
     assert mock_check.call_args.kwargs["key"] == expected_key
+
+
+def test_signup_total_is_100_an_hour_for_the_instance():
+    """FORK (kuploy): pins the number and the window."""
+    with patch(
+        "src.services.security.rate_limiting.check_rate_limit",
+        return_value=(True, 1, 9),
+    ) as mock_check:
+        enforce_signup_total_rate_limit()
+
+    mock_check.assert_called_once_with(
+        key="signup_total",
+        max_attempts=100,
+        window_seconds=60 * 60,
+    )
+
+
+def test_signup_total_refuses_when_full():
+    with patch(
+        "src.services.security.rate_limiting.check_rate_limit",
+        return_value=(False, 100, 600),
+    ), pytest.raises(HTTPException) as exc_info:
+        enforce_signup_total_rate_limit()
+
+    assert exc_info.value.status_code == 429
+    assert exc_info.value.headers == {"Retry-After": "600"}

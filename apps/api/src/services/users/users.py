@@ -45,6 +45,7 @@ from src.db.user_organizations import UserOrganization
 from src.security.rbac.constants import ADMIN_ROLE_ID
 from src.security.security import security_hash_password, security_verify_password
 from src.services.security.password_validation import validate_password_complexity
+from src.services.security.rate_limiting import enforce_signup_total_rate_limit
 from src.services.analytics.analytics import track
 from src.services.analytics import events as analytics_events
 from src.services.webhooks.dispatch import dispatch_webhooks
@@ -227,7 +228,8 @@ async def create_user_with_invite(
     # Usage check
     await check_limits_with_usage("members", org_id, db_session)
 
-
+    # FORK (kuploy): counted only once the code is good, so wrong codes use nothing up.
+    enforce_signup_total_rate_limit()
 
     user = await create_user(request, db_session, current_user, user_object, org_id, signup_provider="invite")
 

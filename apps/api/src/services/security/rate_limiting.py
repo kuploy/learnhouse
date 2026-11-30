@@ -192,6 +192,25 @@ def check_signup_email_rate_limit(email: str) -> tuple[bool, int]:
     return is_allowed, retry_after
 
 
+def enforce_signup_total_rate_limit() -> None:
+    """
+    FORK (kuploy): 100 sign-ups per hour for the whole instance, because every
+    sign-up sends an email and a limit per address does not bound the total.
+    """
+    is_allowed, _, retry_after = check_rate_limit(
+        key="signup_total",
+        max_attempts=100,
+        window_seconds=60 * 60  # 1 hour
+    )
+    if not is_allowed:
+        minutes = max(1, retry_after // 60)
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many sign-ups right now. Please try again in about {minutes} minute(s).",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
 def check_verification_resend_rate_limit(email: str) -> Tuple[bool, int]:
     """
     Check verification email resend rate limit: 5 attempts per 5 minutes per email.

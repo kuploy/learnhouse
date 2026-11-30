@@ -846,6 +846,8 @@ class TestUserPasswordAvatarSession:
             new_callable=AsyncMock,
             return_value=Mock(id=77, email="invite@test.com"),
         ), patch(
+            "src.services.users.users.enforce_signup_total_rate_limit"
+        ), patch(
             "src.services.users.users.check_limits_with_usage"
         ), patch(
             "src.services.users.users.increase_feature_usage"
@@ -908,6 +910,8 @@ class TestUserPasswordAvatarSession:
             new_callable=AsyncMock,
             return_value=Mock(id=78, email="invite-redis@test.com"),
         ), patch(
+            "src.services.users.users.enforce_signup_total_rate_limit"
+        ), patch(
             "src.services.users.users.check_limits_with_usage"
         ), patch(
             "src.services.users.users.increase_feature_usage"
@@ -934,6 +938,38 @@ class TestUserPasswordAvatarSession:
 
         assert result.id == 78
         mock_logger.warning.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_invite_signup_counts_toward_the_total_only_with_a_good_code(
+        self, mock_request, db, admin_user, org
+    ):
+        """FORK (kuploy)"""
+        with patch(
+            "src.services.users.users.get_invite_code",
+            new_callable=AsyncMock,
+            side_effect=[None, {"usergroup_id": None}],
+        ), patch(
+            "src.services.users.users.check_limits_with_usage"
+        ), patch(
+            "src.services.users.users.enforce_signup_total_rate_limit",
+            side_effect=HTTPException(status_code=429),
+        ) as total, patch(
+            "src.services.users.users.create_user", new_callable=AsyncMock
+        ) as create:
+            for code, status in (("BADCODE", 400), ("GOODCODE", 429)):
+                with pytest.raises(HTTPException) as exc_info:
+                    await create_user_with_invite(
+                        mock_request,
+                        db,
+                        admin_user,
+                        _user_create("capped", "capped@test.com"),
+                        org.id,
+                        code,
+                    )
+                assert exc_info.value.status_code == status
+
+        total.assert_called_once_with()
+        create.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_update_user_and_related_missing_and_duplicate_paths(
