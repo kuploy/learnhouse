@@ -45,7 +45,10 @@ from src.db.user_organizations import UserOrganization
 from src.security.rbac.constants import ADMIN_ROLE_ID
 from src.security.security import security_hash_password, security_verify_password
 from src.services.security.password_validation import validate_password_complexity
-from src.services.security.rate_limiting import enforce_signup_total_rate_limit
+from src.services.security.rate_limiting import (
+    enforce_invite_signup_rate_limit,
+    enforce_signup_total_rate_limit,
+)
 from src.services.analytics.analytics import track
 from src.services.analytics import events as analytics_events
 from src.services.webhooks.dispatch import dispatch_webhooks
@@ -69,6 +72,7 @@ async def create_user(
     org_id: int,
     is_oauth: bool = False,
     signup_provider: str = "email",
+    invite_code: str | None = None,
 ):
     # Validate password complexity (skip for OAuth users who have empty passwords)
     if user_object.password and not is_oauth:
@@ -144,8 +148,10 @@ async def create_user(
             setattr(user, key, value)
 
     # FORK (kuploy): counted here, after every refusal, so only a sign-up that is
-    # about to create an account and send an email uses up the total.
-    if not is_oauth:
+    # about to create an account and send an email uses up a limit.
+    if invite_code:
+        enforce_invite_signup_rate_limit(org_id, invite_code)
+    elif not is_oauth:
         enforce_signup_total_rate_limit()
 
     # Add user to database
@@ -233,7 +239,7 @@ async def create_user_with_invite(
     # Usage check
     await check_limits_with_usage("members", org_id, db_session)
 
-    user = await create_user(request, db_session, current_user, user_object, org_id, signup_provider="invite")
+    user = await create_user(request, db_session, current_user, user_object, org_id, signup_provider="invite", invite_code=invite_code)
 
     # Check if invite code contains UserGroup
     if inviteCode.get("usergroup_id"): # type: ignore
