@@ -936,6 +936,40 @@ class TestUserPasswordAvatarSession:
         mock_logger.warning.assert_called_once()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("with_org", [True, False])
+    async def test_signup_total_counts_only_a_signup_that_creates_an_account(
+        self, mock_request, db, admin_user, regular_user, org, with_org
+    ):
+        """FORK (kuploy)"""
+
+        async def sign_up(username, email):
+            body = _user_create(username, email)
+            if with_org:
+                return await create_user(mock_request, db, admin_user, body, org.id)
+            return await create_user_without_org(mock_request, db, admin_user, body)
+
+        with patch(
+            "src.services.users.users.rbac_check", new_callable=AsyncMock
+        ), patch(
+            "src.services.users.users.check_limits_with_usage"
+        ), patch(
+            "src.services.users.users.enforce_signup_total_rate_limit",
+            side_effect=HTTPException(status_code=429),
+        ) as total:
+            with pytest.raises(HTTPException) as taken:
+                await sign_up("someone-new", regular_user.email)
+            assert taken.value.status_code == 400
+            total.assert_not_called()
+
+            with pytest.raises(HTTPException) as full:
+                await sign_up("capped", "capped@test.com")
+            assert full.value.status_code == 429
+
+        total.assert_called_once_with()
+        found = await db.execute(select(User).where(User.email == "capped@test.com"))
+        assert found.scalars().first() is None
+
+    @pytest.mark.asyncio
     async def test_update_user_and_related_missing_and_duplicate_paths(
         self, mock_request, db, admin_user, regular_user
     ):

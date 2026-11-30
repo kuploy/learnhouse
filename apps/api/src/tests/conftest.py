@@ -144,6 +144,13 @@ USER_RIGHTS = Rights(
 # Database fixtures
 # ---------------------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def _signup_total_open():
+    """FORK (kuploy): no Redis here, so the instance's sign-up total is left open."""
+    with patch("src.services.users.users.enforce_signup_total_rate_limit"):
+        yield
+
+
 @pytest.fixture
 async def engine():
     """In-memory async SQLite engine with JSONB-to-JSON remapping."""
