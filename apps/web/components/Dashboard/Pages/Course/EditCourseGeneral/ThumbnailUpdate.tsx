@@ -1,4 +1,4 @@
-import { useCourse } from '@components/Contexts/CourseContext'
+import { useCourse, useCourseDispatch } from '@components/Contexts/CourseContext'
 import { useOrg } from '@components/Contexts/OrgContext'
 import { updateCourse, updateCourseThumbnail } from '@services/courses/courses'
 import { getCourseThumbnailMediaDirectory } from '@services/media/media'
@@ -11,6 +11,7 @@ import UnsplashImagePicker from './UnsplashImagePicker'
 import toast from 'react-hot-toast'
 import { useTranslation } from 'react-i18next'
 import { SafeImage, SafeVideo } from '@components/Objects/SafeImage'
+import { revalidateTags } from '@services/utils/ts/requests'
 
 const MAX_FILE_SIZE = 8_000_000; // 8MB for images
 const MAX_VIDEO_FILE_SIZE = 100_000_000; // 100MB for videos
@@ -31,6 +32,7 @@ function ThumbnailUpdate({ thumbnailType }: ThumbnailUpdateProps) {
   const imageInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
   const course = useCourse() as any
+  const courseDispatch = useCourseDispatch()
   const session = useLHSession() as any;
   const org = useOrg() as any
   const queryClient = useQueryClient()
@@ -155,10 +157,15 @@ function ThumbnailUpdate({ thumbnailType }: ThumbnailUpdateProps) {
     setIsLoading(true)
     try {
       const hasVideo = Boolean(course.courseStructure.thumbnail_video)
-      const payload =
+      const payload: Record<string, string> =
         type === 'image'
           ? { thumbnail_image: '', thumbnail_type: hasVideo ? 'video' : 'image' }
           : { thumbnail_video: '', thumbnail_type: 'image' }
+
+      // The page is dirty as soon as any field is edited, and while it is dirty the
+      // provider ignores server data, so a refetch alone would leave the removed cover
+      // on screen and the next Save would write it straight back.
+      const wasSaved = course.isSaved
 
       const res = await updateCourse(
         course.courseStructure.course_uuid,
@@ -171,8 +178,22 @@ function ThumbnailUpdate({ thumbnailType }: ThumbnailUpdateProps) {
         return
       }
 
+      // Put the cleared fields into the local structure so it matches what the server
+      // now holds. Not pendingChanges: those would survive a later upload and hide it.
+      Object.entries(payload).forEach(([field, value]) => {
+        courseDispatch({ type: 'updateField', payload: { field, value } })
+      })
+      // updateField marks the course unsaved; a removal is already saved, so a page
+      // that was clean before stays clean and keeps syncing from the server.
+      if (wasSaved) {
+        courseDispatch({ type: 'setIsSaved' })
+      }
+
       setLocalThumbnail(null)
       await refreshCourse()
+      // The public course page reads its metadata server-side under the 'courses' tag,
+      // so without this it can serve the removed cover for up to the revalidate window.
+      await revalidateTags(['courses'], org.slug)
       toast.success(t('dashboard.courses.general.thumbnail.removed'), {
         duration: 3000,
         position: 'top-center',
