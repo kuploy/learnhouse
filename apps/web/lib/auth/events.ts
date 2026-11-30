@@ -16,9 +16,9 @@ const AUTH_EXPIRED_DEBOUNCE_MS = 1500
 
 // FORK (kuploy): a signed-out visitor can get a 401 while reading public pages.
 // Only someone who was signed in has a session that can expire: the marker
-// cookie, or a token this tab still holds after the cookie ran out.
-export function hadSession(cookies: string, tabHoldsSession: boolean): boolean {
-  return tabHoldsSession || cookies.split(';').some((c) => c.trim().startsWith('LH_session='))
+// cookie, or this tab having been signed in before the cookie went away.
+export function hadSession(cookies: string, tabWasSignedIn: boolean): boolean {
+  return tabWasSignedIn || cookies.split(';').some((c) => c.trim().startsWith('LH_session='))
 }
 
 export function dispatchAuthExpired(detail: AuthExpiredDetail = {}) {

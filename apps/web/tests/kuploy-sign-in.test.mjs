@@ -50,7 +50,7 @@ describe("hadSession", () => {
     expect(hadSession("theme=dark; LH_session=1", false)).toBe(true);
   });
 
-  test("a token still held in the tab counts after the cookie ran out", () => {
+  test("a tab that was signed in counts after the cookie went away", () => {
     expect(hadSession("", true)).toBe(true);
   });
 });
