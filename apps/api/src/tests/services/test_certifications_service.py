@@ -1200,6 +1200,17 @@ class TestCertificateLookup:
         )
         assert nameless["user"]["username"] == regular_user.username
 
+        holder.username = "someone@example.com"
+        db.add(holder)
+        await db.commit()
+        hidden = await get_certificate_by_user_certification_uuid(
+            mock_request,
+            certificate_user.user_certification_uuid,
+            regular_user,
+            db,
+        )
+        assert hidden["user"]["username"] is None
+
     @pytest.mark.asyncio
     async def test_get_certificate_by_user_certification_uuid_missing_certificate(
         self, db, regular_user, mock_request

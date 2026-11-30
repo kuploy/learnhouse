@@ -18,8 +18,11 @@ const PATTERN_COLORS: Record<string, string> = {
   academic: '#3730a3', modern: '#1d4ed8',
 };
 
+// A username that looks like an email address is never printed.
 export const learnerName = (user: any): string =>
-  [user?.first_name, user?.last_name].filter(Boolean).join(' ') || user?.username || '';
+  [user?.first_name, user?.last_name].filter(Boolean).join(' ') ||
+  (user?.username?.includes('@') ? '' : user?.username) ||
+  '';
 
 export async function downloadCertificatePdf(container: HTMLElement | null, name: string) {
   const node = container?.querySelector<HTMLElement>('[data-certificate]');
@@ -158,7 +161,7 @@ const CertificatePreview: React.FC<CertificatePreviewProps> = ({
           <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
             <div style={{ fontSize: 22, fontWeight: 500, color: accent }}>{t('certificate.completion_title')}</div>
             <div style={{ fontSize: 56, fontWeight: 700, lineHeight: 1.15, overflowWrap: 'anywhere' }}>
-              {learner || t('certificate.learner_name')}
+              {learner ?? t('certificate.learner_name')}
             </div>
             <div style={{ width: 96, height: 4, background: accent }} />
             <div style={{ fontSize: 20, color: MUTED }}>{t('certificate.has_completed')}</div>
