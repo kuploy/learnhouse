@@ -14,7 +14,7 @@ import {
   getLEARNHOUSE_DOMAIN_VAL,
 } from '@services/config/config'
 import { isSubdomainOf, isSameHost, isLocalhost as isLocalhostCheck } from '@services/utils/ts/hostUtils'
-import { AUTH_EXPIRED_EVENT, AUTH_REFRESHED_EVENT } from '@/lib/auth/events'
+import { AUTH_EXPIRED_EVENT, AUTH_REFRESHED_EVENT, hadSession } from '@/lib/auth/events'
 
 // Types matching NextAuth's session structure
 export interface Session {
@@ -789,6 +789,7 @@ export function SessionProvider({
 
     const onAuthExpired = (event: Event) => {
       if (authFailureHandledRef.current) return
+      if (!hadSession(document.cookie, Boolean(accessTokenRef.current || sessionCacheRef.current))) return
       authFailureHandledRef.current = true
 
       const detail = (event as CustomEvent<{ callbackUrl?: string }>).detail
