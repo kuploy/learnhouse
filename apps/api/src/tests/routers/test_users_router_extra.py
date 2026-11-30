@@ -306,7 +306,7 @@ class TestAuthorizationAndCreationEndpoints:
         assert response.json()["user_uuid"] == "user_new"
         create_mock.assert_awaited_once()
 
-    @pytest.mark.parametrize("lookup, status", [(None, 418), (404, 429)])
+    @pytest.mark.parametrize("lookup, status", [(None, 418), (404, 429), (500, 500)])
     async def test_over_the_invite_limit_only_a_wrong_code_is_refused(
         self, client, lookup, status
     ):

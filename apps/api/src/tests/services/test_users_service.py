@@ -845,7 +845,7 @@ class TestUserPasswordAvatarSession:
             "src.services.users.users.create_user",
             new_callable=AsyncMock,
             return_value=Mock(id=77, email="invite@test.com"),
-        ), patch(
+        ) as create_mock, patch(
             "src.services.users.users.check_limits_with_usage"
         ), patch(
             "src.services.users.users.increase_feature_usage"
@@ -869,6 +869,8 @@ class TestUserPasswordAvatarSession:
             )
 
         assert result.id == 77
+        # FORK (kuploy): without the code, the sign-up counts in the open total.
+        assert create_mock.await_args.kwargs["invite_code"] == "INVITE123"
         mock_add_users_to_usergroup.assert_awaited_once()
         args = mock_add_users_to_usergroup.await_args.args
         assert isinstance(args[2], InternalUser)
