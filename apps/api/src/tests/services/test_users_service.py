@@ -970,6 +970,38 @@ class TestUserPasswordAvatarSession:
         assert found.scalars().first() is None
 
     @pytest.mark.asyncio
+    async def test_invite_signup_counts_its_code_and_not_the_open_total(
+        self, mock_request, db, admin_user, org
+    ):
+        """FORK (kuploy)"""
+        with patch(
+            "src.services.users.users.rbac_check", new_callable=AsyncMock
+        ), patch(
+            "src.services.users.users.check_limits_with_usage"
+        ), patch(
+            "src.services.users.users.enforce_signup_total_rate_limit"
+        ) as total, patch(
+            "src.services.users.users.enforce_invite_signup_rate_limit",
+            side_effect=HTTPException(status_code=429),
+        ) as per_code:
+            with pytest.raises(HTTPException) as full:
+                await create_user(
+                    mock_request,
+                    db,
+                    admin_user,
+                    _user_create("invited", "invited@test.com"),
+                    org.id,
+                    signup_provider="invite",
+                    invite_code="CODE1234",
+                )
+
+        assert full.value.status_code == 429
+        per_code.assert_called_once_with(org.id, "CODE1234")
+        total.assert_not_called()
+        found = await db.execute(select(User).where(User.email == "invited@test.com"))
+        assert found.scalars().first() is None
+
+    @pytest.mark.asyncio
     async def test_update_user_and_related_missing_and_duplicate_paths(
         self, mock_request, db, admin_user, regular_user
     ):

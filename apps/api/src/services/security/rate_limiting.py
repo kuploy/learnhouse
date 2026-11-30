@@ -194,11 +194,24 @@ def check_signup_email_rate_limit(email: str) -> tuple[bool, int]:
 
 def enforce_signup_total_rate_limit() -> None:
     """
-    FORK (kuploy): 100 sign-ups per hour for the whole instance, because every
-    sign-up sends an email and a limit per address does not bound the total.
+    FORK (kuploy): 100 open sign-ups per hour for the whole instance, because
+    every sign-up sends an email and a limit per address does not bound the total.
+    Invite sign-ups are counted per code instead.
     """
+    _enforce_signup_limit("signup_total")
+
+
+def enforce_invite_signup_rate_limit(org_id: int, invite_code: str) -> None:
+    """
+    FORK (kuploy): 100 sign-ups per hour per invite code. A code can be used many
+    times, and strangers must not use up an invited learner's allowance.
+    """
+    _enforce_signup_limit(f"signup_invite:{org_id}:{invite_code}")
+
+
+def _enforce_signup_limit(key: str) -> None:
     is_allowed, _, retry_after = check_rate_limit(
-        key="signup_total",
+        key=key,
         max_attempts=100,
         window_seconds=60 * 60  # 1 hour
     )

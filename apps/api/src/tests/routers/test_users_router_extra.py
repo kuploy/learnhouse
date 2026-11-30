@@ -10,7 +10,7 @@ flows, and user course listing.
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
 
 from src.core.events.database import get_db_session
@@ -305,6 +305,34 @@ class TestAuthorizationAndCreationEndpoints:
         assert response.status_code == 200
         assert response.json()["user_uuid"] == "user_new"
         create_mock.assert_awaited_once()
+
+    @pytest.mark.parametrize("lookup, status", [(None, 418), (404, 429)])
+    async def test_over_the_invite_limit_only_a_wrong_code_is_refused(
+        self, client, lookup, status
+    ):
+        """FORK (kuploy)"""
+        with patch(
+            "src.routers.users.check_invite_acceptance_rate_limit",
+            return_value=(False, 600),
+        ), patch(
+            "src.routers.users.get_invite_code",
+            new_callable=AsyncMock,
+            side_effect=HTTPException(status_code=lookup) if lookup else None,
+        ), patch(
+            "src.routers.users.get_org_join_mechanism",
+            new_callable=AsyncMock,
+            return_value="inviteOnly",
+        ), patch(
+            "src.routers.users.create_user_with_invite",
+            new_callable=AsyncMock,
+            side_effect=HTTPException(status_code=418),
+        ):
+            response = await client.post(
+                "/api/v1/users/1/invite/abc",
+                json={"username": "invited", "email": "invited@test.com", "password": "Passw0rd!x", "first_name": "A", "last_name": "B"},
+            )
+
+        assert response.status_code == status
 
     async def test_create_user_with_invite_success(self, client):
         with (
