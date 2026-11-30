@@ -4,6 +4,9 @@ from typing import Literal, Optional
 from pydantic import BaseModel
 from dotenv import load_dotenv
 
+# FORK: the config is reloaded per request, warn once.
+_cookie_domain_ignored_warned = False
+
 
 class CookieConfig(BaseModel):
     domain: str
@@ -141,6 +144,7 @@ class LearnHouseConfig(BaseModel):
 
 
 def get_learnhouse_config() -> LearnHouseConfig:
+    global _cookie_domain_ignored_warned
 
     load_dotenv()
 
@@ -556,7 +560,8 @@ def get_learnhouse_config() -> LearnHouseConfig:
             # In single mode the cookie domain is always host-only — operators
             # who set LEARNHOUSE_COOKIE_DOMAIN expecting cross-subdomain auth
             # will be surprised. Warn loudly.
-            if env_cookie_domain:
+            if env_cookie_domain and not _cookie_domain_ignored_warned:
+                _cookie_domain_ignored_warned = True
                 _t_logger.warning(
                     "LEARNHOUSE_COOKIE_DOMAIN=%r is set but LEARNHOUSE_TENANCY=single "
                     "ignores it (cookies are host-only in single mode).",
