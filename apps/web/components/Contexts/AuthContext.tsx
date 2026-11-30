@@ -14,7 +14,7 @@ import {
   getLEARNHOUSE_DOMAIN_VAL,
 } from '@services/config/config'
 import { isSubdomainOf, isSameHost, isLocalhost as isLocalhostCheck } from '@services/utils/ts/hostUtils'
-import { AUTH_EXPIRED_EVENT, AUTH_REFRESHED_EVENT } from '@/lib/auth/events'
+import { AUTH_EXPIRED_EVENT, AUTH_REFRESHED_EVENT, hadSession } from '@/lib/auth/events'
 
 // Types matching NextAuth's session structure
 export interface Session {
@@ -181,6 +181,11 @@ export function SessionProvider({
 
   const accessTokenRef = useRef<string | null>(accessToken)
   accessTokenRef.current = accessToken
+  // FORK (kuploy): stays true when a failed refresh clears the state and the
+  // marker, so the next 401 still sends this person to sign in. Only a
+  // deliberate sign-out resets it.
+  const hadSessionRef = useRef(false)
+  if (accessToken) hadSessionRef.current = true
 
   const refreshSessionInternalRef = useRef<() => Promise<void>>(async () => {})
 
@@ -210,6 +215,7 @@ export function SessionProvider({
       broadcastChannelRef.current.onmessage = (event) => {
         if (event.data.type === 'LOGOUT') {
           // Another tab logged out, clear our state too
+          hadSessionRef.current = false
           setSession(null)
           setAccessToken(null)
           setTokenExpiry(null)
@@ -751,6 +757,7 @@ export function SessionProvider({
     }
 
     // Clear local state regardless of backend response
+    hadSessionRef.current = false
     setSession(null)
     setAccessToken(null)
     setTokenExpiry(null)
@@ -789,6 +796,7 @@ export function SessionProvider({
 
     const onAuthExpired = (event: Event) => {
       if (authFailureHandledRef.current) return
+      if (!hadSession(document.cookie, hadSessionRef.current)) return
       authFailureHandledRef.current = true
 
       const detail = (event as CustomEvent<{ callbackUrl?: string }>).detail
