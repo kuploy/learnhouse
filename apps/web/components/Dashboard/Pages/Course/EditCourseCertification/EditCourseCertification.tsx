@@ -468,8 +468,6 @@ function EditCourseCertification(props: EditCourseCertificationProps) {
                     <div className="p-4">
                       <CertificatePreview
                         certificationName={formik.values.certification_name}
-                        certificationDescription={formik.values.certification_description}
-                        certificationType={formik.values.certification_type}
                         certificatePattern={formik.values.certificate_pattern}
                         certificateInstructor={formik.values.certificate_instructor}
                       />

@@ -1180,6 +1180,25 @@ class TestCertificateLookup:
         )
         assert result["certification"].certification_uuid == certification.certification_uuid
         assert result["course"]["course_uuid"] == course.course_uuid
+        # FORK (kuploy): the holder is named, and nothing else about them is returned
+        assert result["user"] == {
+            "first_name": regular_user.first_name,
+            "last_name": regular_user.last_name,
+            "username": None,
+        }
+
+        from src.db.users import User
+        holder = await db.get(User, regular_user.id)
+        holder.first_name = holder.last_name = ""
+        db.add(holder)
+        await db.commit()
+        nameless = await get_certificate_by_user_certification_uuid(
+            mock_request,
+            certificate_user.user_certification_uuid,
+            regular_user,
+            db,
+        )
+        assert nameless["user"]["username"] == regular_user.username
 
     @pytest.mark.asyncio
     async def test_get_certificate_by_user_certification_uuid_missing_certificate(

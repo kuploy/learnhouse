@@ -993,7 +993,14 @@
     "continuing_education": "Formation continue",
     "workshop_attendance": "Présence atelier",
     "specialization": "Spécialisation",
-    "dedication_message": "Félicitations pour votre travail acharné. Vous maîtrisez désormais ce sujet."
+    "dedication_message": "Félicitations pour votre travail acharné. Vous maîtrisez désormais ce sujet.",
+    "completion_title": "Certificat de réussite",
+    "has_completed": "a terminé la formation",
+    "date": "Date",
+    "number": "Numéro du certificat",
+    "scan_to_check": "Scannez pour vérifier ce certificat",
+    "learner_name": "Nom de l’apprenant",
+    "course_name": "Nom de la formation"
   },
   "search": {
     "search_placeholder": "Rechercher cours, membres...",
