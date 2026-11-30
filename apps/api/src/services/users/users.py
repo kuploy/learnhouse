@@ -143,6 +143,11 @@ async def create_user(
         if key not in _PROTECTED_FIELDS:
             setattr(user, key, value)
 
+    # FORK (kuploy): counted here, after every refusal, so only a sign-up that is
+    # about to create an account and send an email uses up the total.
+    if not is_oauth:
+        enforce_signup_total_rate_limit()
+
     # Add user to database
     db_session.add(user)
     await db_session.commit()
@@ -227,9 +232,6 @@ async def create_user_with_invite(
 
     # Usage check
     await check_limits_with_usage("members", org_id, db_session)
-
-    # FORK (kuploy): counted only once the code is good, so wrong codes use nothing up.
-    enforce_signup_total_rate_limit()
 
     user = await create_user(request, db_session, current_user, user_object, org_id, signup_provider="invite")
 
@@ -342,6 +344,11 @@ async def create_user_without_org(
     for key, value in user_data.items():
         if key not in _PROTECTED_FIELDS:
             setattr(user, key, value)
+
+    # FORK (kuploy): counted here, after every refusal, so only a sign-up that is
+    # about to create an account and send an email uses up the total.
+    if not is_oauth:
+        enforce_signup_total_rate_limit()
 
     # Add user to database
     db_session.add(user)

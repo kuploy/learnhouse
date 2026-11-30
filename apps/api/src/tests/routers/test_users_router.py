@@ -186,35 +186,6 @@ class TestSignupRateLimit:
         without_org.assert_not_awaited()
 
 
-@pytest.mark.parametrize("path", ["/api/v1/users/1", "/api/v1/users/"])
-async def test_signup_over_the_instance_total_is_refused_before_creating(client, path):
-    """FORK (kuploy): the open sign-up routes count toward the total."""
-    body = {
-        "username": "crowded",
-        "first_name": "",
-        "last_name": "",
-        "email": "crowded@test.com",
-        "password": "Password123!",
-    }
-    with patch(
-        "src.routers.users.check_signup_email_rate_limit", return_value=(True, 0)
-    ), patch(
-        "src.routers.users.enforce_signup_total_rate_limit"
-    ), patch(
-        "src.routers.users.enforce_signup_total_rate_limit",
-        side_effect=HTTPException(status_code=429),
-    ), patch(
-        "src.routers.users.create_user", new_callable=AsyncMock
-    ) as in_org, patch(
-        "src.routers.users.create_user_without_org", new_callable=AsyncMock
-    ) as without_org:
-        response = await client.post(path, json=body)
-
-    assert response.status_code == 429
-    in_org.assert_not_awaited()
-    without_org.assert_not_awaited()
-
-
 class TestSignupClosedByInstance:
     """kuploy/learnhouse#29: no password sign-up when an instance is the sign-in."""
 
@@ -253,8 +224,6 @@ class TestSignupClosedByInstance:
         monkeypatch.delenv(missing)
         with patch(
             "src.routers.users.check_signup_email_rate_limit", return_value=(True, 0)
-        ), patch(
-            "src.routers.users.enforce_signup_total_rate_limit"
         ), patch(
             "src.routers.users.create_user_without_org",
             new_callable=AsyncMock,

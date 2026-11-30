@@ -15,7 +15,6 @@ from src.services.security.rate_limiting import (
     check_password_reset_rate_limit,
     check_invite_acceptance_rate_limit,
     check_signup_email_rate_limit,
-    enforce_signup_total_rate_limit,
 )
 from src.services.orgs.orgs import get_org_join_mechanism
 from src.services.auth.kuploy import instance_is_the_sign_in
@@ -166,7 +165,7 @@ async def api_get_authorization_status(
 
 
 def _limit_signups(email: str) -> None:
-    """FORK (kuploy-learnhouse#45): throttle sign-ups per email address, then in total."""
+    """FORK (kuploy-learnhouse#45): throttle sign-up attempts per email address."""
     is_allowed, retry_after = check_signup_email_rate_limit(email)
     if not is_allowed:
         minutes = max(1, retry_after // 60)
@@ -175,7 +174,6 @@ def _limit_signups(email: str) -> None:
             detail=f"Too many sign-up attempts. Please try again in about {minutes} minute(s).",
             headers={"Retry-After": str(retry_after)},
         )
-    enforce_signup_total_rate_limit()
 
 
 def _refuse_password_signup() -> None:

@@ -846,8 +846,6 @@ class TestUserPasswordAvatarSession:
             new_callable=AsyncMock,
             return_value=Mock(id=77, email="invite@test.com"),
         ), patch(
-            "src.services.users.users.enforce_signup_total_rate_limit"
-        ), patch(
             "src.services.users.users.check_limits_with_usage"
         ), patch(
             "src.services.users.users.increase_feature_usage"
@@ -910,8 +908,6 @@ class TestUserPasswordAvatarSession:
             new_callable=AsyncMock,
             return_value=Mock(id=78, email="invite-redis@test.com"),
         ), patch(
-            "src.services.users.users.enforce_signup_total_rate_limit"
-        ), patch(
             "src.services.users.users.check_limits_with_usage"
         ), patch(
             "src.services.users.users.increase_feature_usage"
@@ -940,36 +936,38 @@ class TestUserPasswordAvatarSession:
         mock_logger.warning.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_invite_signup_counts_toward_the_total_only_with_a_good_code(
-        self, mock_request, db, admin_user, org
+    @pytest.mark.parametrize("with_org", [True, False])
+    async def test_signup_total_counts_only_a_signup_that_creates_an_account(
+        self, mock_request, db, admin_user, regular_user, org, with_org
     ):
         """FORK (kuploy)"""
+
+        async def sign_up(username, email):
+            body = _user_create(username, email)
+            if with_org:
+                return await create_user(mock_request, db, admin_user, body, org.id)
+            return await create_user_without_org(mock_request, db, admin_user, body)
+
         with patch(
-            "src.services.users.users.get_invite_code",
-            new_callable=AsyncMock,
-            side_effect=[None, {"usergroup_id": None}],
+            "src.services.users.users.rbac_check", new_callable=AsyncMock
         ), patch(
             "src.services.users.users.check_limits_with_usage"
         ), patch(
             "src.services.users.users.enforce_signup_total_rate_limit",
             side_effect=HTTPException(status_code=429),
-        ) as total, patch(
-            "src.services.users.users.create_user", new_callable=AsyncMock
-        ) as create:
-            for code, status in (("BADCODE", 400), ("GOODCODE", 429)):
-                with pytest.raises(HTTPException) as exc_info:
-                    await create_user_with_invite(
-                        mock_request,
-                        db,
-                        admin_user,
-                        _user_create("capped", "capped@test.com"),
-                        org.id,
-                        code,
-                    )
-                assert exc_info.value.status_code == status
+        ) as total:
+            with pytest.raises(HTTPException) as taken:
+                await sign_up("someone-new", regular_user.email)
+            assert taken.value.status_code == 400
+            total.assert_not_called()
+
+            with pytest.raises(HTTPException) as full:
+                await sign_up("capped", "capped@test.com")
+            assert full.value.status_code == 429
 
         total.assert_called_once_with()
-        create.assert_not_awaited()
+        found = await db.execute(select(User).where(User.email == "capped@test.com"))
+        assert found.scalars().first() is None
 
     @pytest.mark.asyncio
     async def test_update_user_and_related_missing_and_duplicate_paths(
