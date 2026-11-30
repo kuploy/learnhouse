@@ -61,3 +61,19 @@ def test_get_deployment_mode_returns_ee_for_legacy_hooks_without_license_check()
         patch("src.core.deployment_mode.get_ee_hooks", return_value=hooks),
     ):
         assert get_deployment_mode() == "ee"
+
+
+def test_ignored_cookie_domain_warns_once(monkeypatch, caplog):
+    """FORK: reloading the config must not repeat it."""
+    import config.config as config_module
+
+    monkeypatch.delenv("TESTING", raising=False)
+    monkeypatch.delenv("LEARNHOUSE_TENANCY", raising=False)
+    monkeypatch.setenv("LEARNHOUSE_COOKIE_DOMAIN", "school.example.com")
+    monkeypatch.setattr(config_module, "_cookie_domain_ignored_warned", False)
+
+    config_module.get_learnhouse_config()
+    config_module.get_learnhouse_config()
+
+    assert caplog.text.count("LEARNHOUSE_TENANCY=single ignores it") == 1
+
