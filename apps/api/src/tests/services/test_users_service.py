@@ -1295,3 +1295,78 @@ class TestWelcomeEmailFailure:
         sender.assert_called_once()
         assert signed_in.email == email
         assert (await db.exec(select(User).where(User.email == email))).first()
+
+
+class TestSignupCapOrderAndExemption:
+    """FORK (kuploy-cloud#1476): per-organization first, then the instance.
+
+    The order is the decided behaviour and not an accident of where the lines
+    sit. A tenant that has taken its 30 for the hour must be told so by its own
+    cap, not by the instance total that every other tenant shares -- otherwise
+    one busy tenant spends the ceiling and the refusal a second tenant sees
+    came from someone else's intake.
+    """
+
+    @pytest.mark.asyncio
+    async def test_an_open_signup_takes_the_org_cap_then_the_instance_total(
+        self, mock_request, db, admin_user, org
+    ):
+        """FORK (kuploy-cloud#1476)"""
+        order = Mock()
+        with patch(
+            "src.services.users.users.rbac_check", new_callable=AsyncMock
+        ), patch(
+            "src.services.users.users.check_limits_with_usage"
+        ), patch(
+            "src.services.users.users.enforce_signup_org_rate_limit"
+        ) as org_cap, patch(
+            "src.services.users.users.enforce_signup_total_rate_limit"
+        ) as total:
+            order.attach_mock(org_cap, "org")
+            order.attach_mock(total, "total")
+            await create_user(
+                mock_request,
+                db,
+                admin_user,
+                _user_create("ordered", "ordered@test.com"),
+                org.id,
+            )
+
+        assert [name for name, _, _ in order.mock_calls] == ["org", "total"]
+        org_cap.assert_called_once_with(org.id)
+        total.assert_called_once_with()
+
+    @pytest.mark.asyncio
+    async def test_an_invited_learner_is_counted_against_neither_cap(
+        self, mock_request, db, admin_user, org
+    ):
+        """FORK (kuploy-cloud#1476): the exemption covers the per-org cap too.
+
+        The caps exist to stop a stranger minting accounts. An invited learner
+        was let in by the tenant itself, so failing them at learner 31 would
+        break the tenant's own intake -- and the invite code has a cap of its
+        own, which is what counts them.
+        """
+        with patch(
+            "src.services.users.users.rbac_check", new_callable=AsyncMock
+        ), patch(
+            "src.services.users.users.check_limits_with_usage"
+        ), patch(
+            "src.services.users.users.enforce_signup_org_rate_limit"
+        ) as org_cap, patch(
+            "src.services.users.users.enforce_signup_total_rate_limit"
+        ) as total, patch(
+            "src.services.users.users.enforce_invite_signup_rate_limit"
+        ) as per_code:
+            await create_user(
+                mock_request,
+                db,
+                admin_user,
+                _user_create("invited", "invited@test.com"),
+                org.id,
+                invite_code="CODE1234",
+            )
+
+        per_code.assert_called_once_with(org.id, "CODE1234")
+        org_cap.assert_not_called()
+        total.assert_not_called()

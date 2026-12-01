@@ -145,9 +145,29 @@ USER_RIGHTS = Rights(
 # ---------------------------------------------------------------------------
 
 @pytest.fixture(autouse=True)
-def _signup_total_open():
-    """FORK (kuploy): no Redis here, so the instance's sign-up total is left open."""
-    with patch("src.services.users.users.enforce_signup_total_rate_limit"):
+def _signup_limits_open():
+    """FORK (kuploy-cloud#1476): no Redis here, so both sign-up caps are left open.
+
+    BOTH, because a sign-up into an organization now takes the per-org cap
+    before the instance total (services/users/users.py). Patching only the
+    total would leave the per-org call reaching for Redis in every test that
+    creates a user, and the failure is a 500 from the connection rather than
+    anything the test is about. A test that wants to see a cap refuse patches
+    the one it cares about itself -- these patches are open doors, not asserts.
+
+    The invite-code LOOKUP route is here for the same reason and is returned a
+    real tuple rather than a bare mock: the route unpacks it
+    (`is_allowed, retry_after = ...`), and a MagicMock iterates empty, so a
+    plain patch would fail every orgs-router test with a ValueError instead.
+    """
+    with patch(
+        "src.services.users.users.enforce_signup_total_rate_limit"
+    ), patch(
+        "src.services.users.users.enforce_signup_org_rate_limit"
+    ), patch(
+        "src.routers.orgs.orgs.check_invite_lookup_rate_limit",
+        return_value=(True, 0),
+    ):
         yield
 
 

@@ -671,3 +671,94 @@ class TestUserCoursesEndpoint:
         assert len(body) == 1
         assert body[0]["course_uuid"] == "course_test"
         courses_mock.assert_awaited_once()
+
+
+class TestSignupVolumeCapRefusals:
+    """FORK (kuploy-cloud#1476): the route's refusals must not identify a code.
+
+    The service suite pins that every sign-up throttle raises one refusal. What
+    it cannot see is whether the ROUTE still uses it: the wrong-code branch in
+    `api_create_user_with_orgid_and_invite` used to raise a 429 of its own
+    wording, and nothing above the service would notice it coming back.
+
+    So the expected values are taken by CALLING `raise_signup_throttled`, never
+    typed out here. A literal would pass after someone edited the function, and
+    the whole point of the pin is that the two refusals move together.
+    """
+
+    @staticmethod
+    def _shared_refusal(retry_after: int) -> HTTPException:
+        from src.services.security.rate_limiting import raise_signup_throttled
+
+        with pytest.raises(HTTPException) as refused:
+            raise_signup_throttled(retry_after)
+        return refused.value
+
+    async def test_a_wrong_code_past_the_throttle_gets_the_shared_refusal(
+        self, client
+    ):
+        """FORK (kuploy-cloud#1476)"""
+        expected = self._shared_refusal(600)
+
+        with patch(
+            "src.routers.users.check_invite_acceptance_rate_limit",
+            return_value=(False, 600),
+        ), patch(
+            "src.routers.users.get_invite_code",
+            new_callable=AsyncMock,
+            side_effect=HTTPException(status_code=404),
+        ):
+            response = await client.post(
+                "/api/v1/users/1/invite/wrong-code",
+                json={
+                    "username": "guesser",
+                    "email": "guesser@test.com",
+                    "password": "Passw0rd!x",
+                    "first_name": "A",
+                    "last_name": "B",
+                },
+            )
+
+        assert response.status_code == expected.status_code
+        assert response.json()["detail"] == expected.detail
+        assert response.headers["retry-after"] == expected.headers["Retry-After"]
+        # The reason the two must match: a 429 that mentions the code answers
+        # "is this code real?" to a caller who has already spent the throttle.
+        assert "code" not in response.json()["detail"].lower()
+        assert "invite" not in response.json()["detail"].lower()
+
+    async def test_a_correct_code_past_the_throttle_still_gets_in(self, client):
+        """FORK (kuploy-cloud#1476): the kuploy-learnhouse#45 exemption stays.
+
+        Learners behind one school's address share the throttle, so refusing a
+        correct code locks out the class. Closing the oracle changed the WORDS
+        of the refusal, never who is refused.
+        """
+        with patch(
+            "src.routers.users.check_invite_acceptance_rate_limit",
+            return_value=(False, 600),
+        ), patch(
+            "src.routers.users.get_invite_code", new_callable=AsyncMock
+        ) as lookup, patch(
+            "src.routers.users.get_org_join_mechanism",
+            new_callable=AsyncMock,
+            return_value="inviteOnly",
+        ), patch(
+            "src.routers.users.create_user_with_invite",
+            new_callable=AsyncMock,
+            return_value=_mock_user_read(),
+        ) as created:
+            response = await client.post(
+                "/api/v1/users/1/invite/real-code",
+                json={
+                    "username": "invited",
+                    "email": "invited@test.com",
+                    "password": "Passw0rd!x",
+                    "first_name": "A",
+                    "last_name": "B",
+                },
+            )
+
+        assert response.status_code == 200
+        lookup.assert_awaited_once()
+        created.assert_awaited_once()

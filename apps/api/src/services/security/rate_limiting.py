@@ -7,6 +7,7 @@ Rate limits:
 - Verification resend: 5 attempts per 5 minutes per email
 """
 import ipaddress
+import os
 from typing import Tuple
 from fastapi import HTTPException, Request
 from src.core.redis import get_redis_client as _get_redis_pool_client
@@ -192,13 +193,76 @@ def check_signup_email_rate_limit(email: str) -> tuple[bool, int]:
     return is_allowed, retry_after
 
 
+SIGNUP_ORG_HOURLY_CAP_DEFAULT = 30
+SIGNUP_ORG_HOURLY_CAP_ENV = "LEARNHOUSE_SIGNUP_ORG_HOURLY_CAP"
+
+
+def signup_org_hourly_cap() -> int:
+    """
+    FORK (kuploy-cloud#1476): uninvited sign-ups allowed per organization per
+    hour, 30 unless the operator raises it.
+
+    Read on every call, not at import, so an operator expecting a classroom
+    intake can raise it by restarting the pod rather than rebuilding the image.
+    A value that is not a positive whole number is ignored rather than crashing
+    sign-up: an operator typo must not take the route down, and falling back to
+    30 keeps a cap in place instead of removing one.
+    """
+    raw = os.environ.get(SIGNUP_ORG_HOURLY_CAP_ENV, "").strip()
+    if not raw:
+        return SIGNUP_ORG_HOURLY_CAP_DEFAULT
+    try:
+        value = int(raw)
+    except ValueError:
+        return SIGNUP_ORG_HOURLY_CAP_DEFAULT
+    return value if value > 0 else SIGNUP_ORG_HOURLY_CAP_DEFAULT
+
+
+def raise_signup_throttled(retry_after: int) -> None:
+    """
+    The ONE refusal every sign-up throttle raises (kuploy-cloud#1476).
+
+    WHY ONE. On the invite-code route a signed-out caller could read the code's
+    validity off the refusal itself: a wrong code past the IP throttle said
+    "Too many invite-code attempts", while a correct code past a sign-up cap
+    said "Too many sign-ups right now". The status matched, the words did not,
+    so 429 answered "is this code real?" for free and without limit — the
+    throttle was already spent, so each further guess cost nothing.
+
+    Every one of them now raises this: same status, same detail, same
+    Retry-After. A refusal says "try later" and nothing about the code. Keep it
+    that way — a caller-specific message here reopens the oracle, however
+    helpful it reads.
+    """
+    minutes = max(1, retry_after // 60)
+    raise HTTPException(
+        status_code=429,
+        detail=f"Too many sign-up attempts. Please try again in about {minutes} minute(s).",
+        headers={"Retry-After": str(retry_after)},
+    )
+
+
 def enforce_signup_total_rate_limit() -> None:
     """
     FORK (kuploy): 100 open sign-ups per hour for the whole instance, because
     every sign-up sends an email and a limit per address does not bound the total.
     Invite sign-ups are counted per code instead.
     """
-    _enforce_signup_limit("signup_total")
+    _enforce_signup_limit("signup_total", 100)
+
+
+def enforce_signup_org_rate_limit(org_id: int) -> None:
+    """
+    FORK (kuploy-cloud#1476): uninvited sign-ups per organization per hour.
+
+    The instance total above bounds the whole machine, which is not the same
+    protection: strangers signing up to one organization spend the allowance
+    another organization's own learners need. This bounds each one separately,
+    and the total still bounds the sum, so neither replaces the other.
+
+    An invited learner never reaches here — see the call site.
+    """
+    _enforce_signup_limit(f"signup_org:{org_id}", signup_org_hourly_cap())
 
 
 def enforce_invite_signup_rate_limit(org_id: int, invite_code: str) -> None:
@@ -206,22 +270,41 @@ def enforce_invite_signup_rate_limit(org_id: int, invite_code: str) -> None:
     FORK (kuploy): 100 sign-ups per hour per invite code. A code can be used many
     times, and strangers must not use up an invited learner's allowance.
     """
-    _enforce_signup_limit(f"signup_invite:{org_id}:{invite_code}")
+    _enforce_signup_limit(f"signup_invite:{org_id}:{invite_code}", 100)
 
 
-def _enforce_signup_limit(key: str) -> None:
+def check_invite_lookup_rate_limit(request: Request, org_id: int) -> Tuple[bool, int]:
+    """
+    FORK (kuploy-cloud#1476): invite-code lookups per IP+org per hour.
+
+    `GET /orgs/{org_id}/invites/code/{code}` answers 200 for a real code and
+    404 for a fake one, and it is open to a signed-out caller: `rbac_check`
+    returns True for every "read" (services/orgs/orgs.py), so the route's
+    documented 403 is unreachable. Without a ceiling an 8-character code is
+    enumerable from one address.
+
+    Shares `signup_org_hourly_cap()` deliberately. Learners behind one proxy
+    share an address, so a class opening the same invite link spends this
+    together — the operator who raises the intake cap raises the lookups it
+    takes to use it, in one setting, rather than finding a second one later.
+    """
+    ip = get_client_ip(request)
+    is_allowed, _count, retry_after = check_rate_limit(
+        key=f"invite_lookup:{org_id}:{ip}",
+        max_attempts=signup_org_hourly_cap(),
+        window_seconds=60 * 60,
+    )
+    return is_allowed, retry_after
+
+
+def _enforce_signup_limit(key: str, max_attempts: int) -> None:
     is_allowed, _, retry_after = check_rate_limit(
         key=key,
-        max_attempts=100,
+        max_attempts=max_attempts,
         window_seconds=60 * 60  # 1 hour
     )
     if not is_allowed:
-        minutes = max(1, retry_after // 60)
-        raise HTTPException(
-            status_code=429,
-            detail=f"Too many sign-ups right now. Please try again in about {minutes} minute(s).",
-            headers={"Retry-After": str(retry_after)},
-        )
+        raise_signup_throttled(retry_after)
 
 
 def check_verification_resend_rate_limit(email: str) -> Tuple[bool, int]:

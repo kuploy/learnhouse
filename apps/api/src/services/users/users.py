@@ -47,6 +47,7 @@ from src.security.security import security_hash_password, security_verify_passwo
 from src.services.security.password_validation import validate_password_complexity
 from src.services.security.rate_limiting import (
     enforce_invite_signup_rate_limit,
+    enforce_signup_org_rate_limit,
     enforce_signup_total_rate_limit,
 )
 from src.services.analytics.analytics import track
@@ -152,6 +153,15 @@ async def create_user(
     if invite_code:
         enforce_invite_signup_rate_limit(org_id, invite_code)
     elif not is_oauth:
+        # FORK (kuploy-cloud#1476): this organization first, then the instance.
+        # They bound different things and neither replaces the other — per-org
+        # stops strangers in one organization spending another's allowance,
+        # per-instance stops many fresh organizations each spending their own
+        # and sending the mail anyway. An invited learner takes the per-code
+        # limit above and neither of these, because the cap exists to stop
+        # strangers minting accounts, not to fail a tenant's own intake at
+        # learner 31.
+        enforce_signup_org_rate_limit(org_id)
         enforce_signup_total_rate_limit()
 
     # Add user to database
