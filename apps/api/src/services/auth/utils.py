@@ -11,7 +11,17 @@ from src.core.events.database import get_db_session
 from src.db.users import User, UserCreate, UserRead
 from src.security.auth import get_current_user
 from src.services.users.users import create_user, create_user_without_org
-from src.services.security.rate_limiting import get_client_ip
+from src.services.security.rate_limiting import (
+    get_client_ip,
+    # FORK (kuploy-cloud#1508): the sign-up caps. Kept to one import and
+    # one block below, because `kuploy.py`'s header makes this file's
+    # busiest function off limits for a shared carve-out -- a helper
+    # pulled out of Google sign-in conflicts on every upstream edit to
+    # it. So the fork reaches IN here; nothing of this file moves out.
+    enforce_signup_org_rate_limit,
+    enforce_signup_total_rate_limit,
+)
+from src.services.auth.kuploy import resolve_signup_org_id
 from src.services.security.account_lockout import update_login_info
 
 
@@ -190,6 +200,36 @@ async def signWithGoogle(
 
             return user
         else:
+            # FORK (kuploy-cloud#1508): the UNINVITED Google sign-up is capped
+            # here, the same way and for the same reason as the instance
+            # sign-in's in `signWithKuploy`.
+            #
+            # `org_id` is not None only when the invite gate upstream found a
+            # pending invite for this address (`routers/auth.py:565-574`), so
+            # the branch above is the INVITED learner and stays exempt. This
+            # branch is the stranger, and on an Academy that offers Google it
+            # is a way in that nothing bounded: #1476 capped the password route
+            # and the instance sign-in, and an operator reading the env-var row
+            # believed their intake had a ceiling it did not have.
+            #
+            # BEFORE the account exists, because `create_user_without_org`
+            # sends the welcome email and a cap that fires after it has already
+            # let the thing it bounds happen.
+            #
+            # It fails closed, in the one shape every other caller of
+            # `check_rate_limit` fails in: a Redis outage raises out of here as
+            # a 500 rather than a 503. That is kuploy-cloud#1509, deliberately
+            # one issue for all of them rather than a second shape here.
+            # `None`, not `org_id`, and the two are the same value here: this
+            # is the `org_id is None` arm. Written as the literal so the call
+            # reads as what it asks -- "whose intake is an account with no org
+            # of its own" -- rather than looking like it forwards something.
+            signup_org_id = await resolve_signup_org_id(None, db_session)
+            if signup_org_id is not None:
+                enforce_signup_org_rate_limit(signup_org_id)
+            else:
+                enforce_signup_total_rate_limit()
+
             user = await create_user_without_org(
                 request, db_session, current_user, user_object, is_oauth=True, signup_provider="google"
             )

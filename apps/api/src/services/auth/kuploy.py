@@ -261,7 +261,7 @@ async def signWithKuploy(
         # is the SHAPE, a bare `ConnectionError` surfacing as a 500 instead of
         # a 503 with `Retry-After`, and that is true of every caller of
         # `check_rate_limit`, not this one — kuploy-cloud#1509.
-        signup_org_id = await _resolve_signup_org_id(requested_org_id, db_session)
+        signup_org_id = await resolve_signup_org_id(requested_org_id, db_session)
         if signup_org_id is not None:
             enforce_signup_org_rate_limit(signup_org_id)
         else:
@@ -333,11 +333,21 @@ async def signWithKuploy(
     return UserRead.model_validate(user)
 
 
-async def _resolve_signup_org_id(
+async def resolve_signup_org_id(
     requested_org_id: Optional[int], db_session: AsyncSession
 ) -> Optional[int]:
     """
-    Which organization a fresh SSO account belongs to.
+    Which organization a fresh third-party account belongs to.
+
+    Shared by both sign-in providers (kuploy-cloud#1508). It lost its leading
+    underscore when `signWithGoogle` began calling it: a name private to this
+    module would have been a lie, and the question it answers — which tenant
+    does a fresh account land in — is not Kuploy's alone.
+
+    ON GOOGLE THERE IS NO JOIN AT ALL. `signWithGoogle` never calls
+    `join_open_org`, so a Google account with no org stays a guest. What this
+    function answers there is only "whose intake is this", which is what the
+    cap needs and all the cap needs.
 
     Pulled out of `join_open_org` (kuploy-cloud#1476) so the sign-up cap and
     the join agree on WHICH ORG ID, and on nothing more than that. The cap has
@@ -389,7 +399,7 @@ async def join_open_org(
     exists and a failed join only leaves the "join" button in place.
     """
     try:
-        org_id = await _resolve_signup_org_id(requested_org_id, db_session)
+        org_id = await resolve_signup_org_id(requested_org_id, db_session)
         if org_id is None:
             return
 
