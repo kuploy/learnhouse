@@ -529,7 +529,7 @@ class TestInviteLookupRateLimit:
         from src.services.security.rate_limiting import raise_signup_throttled
 
         with pytest.raises(HTTPException) as refused:
-            raise_signup_throttled(600)
+            raise_signup_throttled()
         expected = refused.value
 
         with patch(

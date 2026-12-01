@@ -993,9 +993,9 @@ async def api_get_invite_code(
     #
     # The refusal is the shared one, so a throttled lookup says nothing about
     # the code either.
-    is_allowed, retry_after = check_invite_lookup_rate_limit(request, org_id)
+    is_allowed, _retry_after = check_invite_lookup_rate_limit(request, org_id)
     if not is_allowed:
-        raise_signup_throttled(retry_after)
+        raise_signup_throttled()
 
     return await get_invite_code(request, org_id, invite_code, current_user, db_session)
 

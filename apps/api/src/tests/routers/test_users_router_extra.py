@@ -687,18 +687,18 @@ class TestSignupVolumeCapRefusals:
     """
 
     @staticmethod
-    def _shared_refusal(retry_after: int) -> HTTPException:
+    def _shared_refusal() -> HTTPException:
         from src.services.security.rate_limiting import raise_signup_throttled
 
         with pytest.raises(HTTPException) as refused:
-            raise_signup_throttled(retry_after)
+            raise_signup_throttled()
         return refused.value
 
     async def test_a_wrong_code_past_the_throttle_gets_the_shared_refusal(
         self, client
     ):
         """FORK (kuploy-cloud#1476)"""
-        expected = self._shared_refusal(600)
+        expected = self._shared_refusal()
 
         with patch(
             "src.routers.users.check_invite_acceptance_rate_limit",
@@ -762,3 +762,75 @@ class TestSignupVolumeCapRefusals:
         assert response.status_code == 200
         lookup.assert_awaited_once()
         created.assert_awaited_once()
+
+    async def test_the_two_refusals_are_the_same_response_through_the_route(
+        self, client
+    ):
+        """FORK (kuploy-cloud#1476): the probe reviewer A ran, as a test.
+
+        The service suite asks the four wrappers directly and compares what
+        they raise. This asks the ROUTE, twice, and compares the two HTTP
+        responses a guesser can actually see:
+
+          - a WRONG code, refused by the acceptance throttle at the top of the
+            route (15-minute window), and
+          - a CORRECT code, let through that throttle by the
+            kuploy-learnhouse#45 exemption and then refused deeper by the
+            per-code sign-up cap (1-hour window).
+
+        Status, body and `Retry-After` are compared, because the first version
+        of this change made only the WORDS match. The two windows differ, so
+        the real remaining time told the guesser which branch had answered:
+        anything above 900 could only have come from the deeper cap. If the
+        figure is ever plumbed back into the response, these two responses stop
+        being equal and this test fails.
+        """
+        with patch(
+            "src.routers.users.check_invite_acceptance_rate_limit",
+            return_value=(False, 840),
+        ), patch(
+            "src.routers.users.get_invite_code",
+            new_callable=AsyncMock,
+            side_effect=HTTPException(status_code=404),
+        ):
+            wrong = await client.post(
+                "/api/v1/users/1/invite/wrong-code",
+                json={
+                    "username": "guesser",
+                    "email": "guesser@test.com",
+                    "password": "Passw0rd!x",
+                    "first_name": "A",
+                    "last_name": "B",
+                },
+            )
+
+        from src.services.security.rate_limiting import raise_signup_throttled
+
+        with patch(
+            "src.routers.users.check_invite_acceptance_rate_limit",
+            return_value=(False, 840),
+        ), patch(
+            "src.routers.users.get_invite_code", new_callable=AsyncMock
+        ), patch(
+            "src.routers.users.get_org_join_mechanism",
+            new_callable=AsyncMock,
+            return_value="inviteOnly",
+        ), patch(
+            "src.routers.users.create_user_with_invite",
+            new_callable=AsyncMock,
+            side_effect=lambda *a, **k: raise_signup_throttled(),
+        ):
+            correct = await client.post(
+                "/api/v1/users/1/invite/real-code",
+                json={
+                    "username": "invited",
+                    "email": "invited@test.com",
+                    "password": "Passw0rd!x",
+                    "first_name": "A",
+                    "last_name": "B",
+                },
+            )
+
+        assert wrong.status_code == correct.status_code == 429
+        assert wrong.json() == correct.json()
+        assert wrong.headers["retry-after"] == correct.headers["retry-after"]

@@ -4,8 +4,10 @@ import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
 
+from src.services.security import rate_limiting
 from src.services.security.rate_limiting import (
     RateLimitExceeded,
+    SIGNUP_THROTTLE_RETRY_AFTER,
     _is_trusted_proxy,
     check_api_token_rate_limit,
     check_email_verification_rate_limit,
@@ -377,7 +379,12 @@ def test_signup_total_refuses_when_full():
         enforce_signup_total_rate_limit()
 
     assert exc_info.value.status_code == 429
-    assert exc_info.value.headers == {"Retry-After": "600"}
+    # FORK (kuploy-cloud#1476): the refusal reports a constant, not the 600 the
+    # stub handed back. Echoing the real figure was the oracle -- see
+    # `raise_signup_throttled`.
+    assert exc_info.value.headers == {
+        "Retry-After": str(SIGNUP_THROTTLE_RETRY_AFTER)
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -531,29 +538,73 @@ def test_every_signup_throttle_raises_the_same_refusal(monkeypatch):
 
     Status, detail and Retry-After must match across all of them. Give any one
     of them a message of its own and this fails.
+
+    EACH ONE IS ASKED UNDER A DIFFERENT REMAINING TIME, which the first version
+    of this test did not do: it stubbed one figure for all four, so every
+    refusal echoed the same 600 and the set collapsed to one shape for the wrong
+    reason. The leak was precisely that the figure varied -- a wrong code could
+    never exceed 900, a correct one refused deeper could read 2400 -- so a pin
+    that holds the figure still cannot see it (review of PR 79, finding 1).
     """
     monkeypatch.delenv(SIGNUP_ORG_HOURLY_CAP_ENV, raising=False)
-    with patch(
-        "src.services.security.rate_limiting.check_rate_limit",
-        return_value=(False, 999, 600),
-    ):
-        refusals = [
-            _refusal(lambda: enforce_signup_org_rate_limit(7)),
-            _refusal(lambda: enforce_signup_total_rate_limit()),
-            _refusal(lambda: enforce_invite_signup_rate_limit(7, "CODE1234")),
-            _refusal(lambda: raise_signup_throttled(600)),
-        ]
+    cases = [
+        (30, lambda: enforce_signup_org_rate_limit(7)),
+        (900, lambda: enforce_signup_total_rate_limit()),
+        (2400, lambda: enforce_invite_signup_rate_limit(7, "CODE1234")),
+        (3599, lambda: raise_signup_throttled()),
+    ]
+    refusals = []
+    for remaining, call in cases:
+        with patch(
+            "src.services.security.rate_limiting.check_rate_limit",
+            return_value=(False, 999, remaining),
+        ):
+            refusals.append(_refusal(call))
 
     shapes = {(r.status_code, r.detail, tuple(sorted((r.headers or {}).items()))) for r in refusals}
     assert len(shapes) == 1, f"refusals differ: {shapes}"
     one = refusals[0]
     assert one.status_code == 429
-    assert one.headers["Retry-After"] == "600"
+    assert one.headers["Retry-After"] == str(SIGNUP_THROTTLE_RETRY_AFTER)
     # Says when to come back, and nothing about a code.
     assert "code" not in one.detail.lower()
-    assert "10 minute" in one.detail
+    assert "15 minute" in one.detail
 
 
-def test_the_refusal_never_says_less_than_a_minute():
-    """A sub-minute retry still reads as "about 1 minute", not "about 0"."""
-    assert "1 minute" in _refusal(lambda: raise_signup_throttled(30)).detail
+def test_the_refusal_never_says_less_than_a_minute(monkeypatch):
+    """A sub-minute figure still reads as "about 1 minute", not "about 0".
+
+    The guard is unreachable at today's 900, so the constant is moved rather
+    than an argument passed -- there is no argument any more. Left in place
+    because the next person to shorten the constant should not have to find
+    this.
+    """
+    monkeypatch.setattr(rate_limiting, "SIGNUP_THROTTLE_RETRY_AFTER", 30)
+    refusal = _refusal(lambda: raise_signup_throttled())
+    assert "1 minute" in refusal.detail
+    assert "0 minute" not in refusal.detail
+
+
+def test_the_reported_figure_is_the_shortest_window_in_play():
+    """FORK (kuploy-cloud#1476): the constant tracks the acceptance throttle.
+
+    `raise_signup_throttled`'s docstring argues for the SHORTEST of the two
+    windows, so that nobody waits out an hour they did not owe. That argument
+    is only true while the constant really is the shorter one, and the two live
+    in different functions. So the acceptance throttle's window is read from
+    the call it makes, not copied here.
+    """
+    seen = {}
+
+    def record(*, key, max_attempts, window_seconds):
+        seen["window"] = window_seconds
+        return (True, 0, 0)
+
+    with patch(
+        "src.services.security.rate_limiting.check_rate_limit", side_effect=record
+    ):
+        check_invite_acceptance_rate_limit(_request("203.0.113.9"), 7)
+
+    assert SIGNUP_THROTTLE_RETRY_AFTER == seen["window"] == 15 * 60
+    # And it is shorter than the window the sign-up caps run on.
+    assert SIGNUP_THROTTLE_RETRY_AFTER < 60 * 60

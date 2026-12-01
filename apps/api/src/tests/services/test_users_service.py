@@ -1370,3 +1370,43 @@ class TestSignupCapOrderAndExemption:
         per_code.assert_called_once_with(org.id, "CODE1234")
         org_cap.assert_not_called()
         total.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_an_sso_signup_is_counted_against_the_org_cap(
+        self, mock_request, db, admin_user, org
+    ):
+        """FORK (kuploy-cloud#1476): the cap must reach the route that is open.
+
+        On an Academy wired to a Kuploy instance as its sign-in,
+        `_refuse_password_signup()` 403s `POST /users/{org_id}`
+        (`src/routers/users.py:181`), so SSO is the only way in and it arrives
+        here with `is_oauth=True`. While that was exempt, the per-org cap could
+        not fire on the deployments #1476 was reported from, and :213's
+        else-branch still sent the welcome email on that path.
+
+        This is the test that fails if the exemption is put back: flipping the
+        `else` to `elif not is_oauth` leaves `org_cap` uncalled.
+        """
+        with patch(
+            "src.services.users.users.rbac_check", new_callable=AsyncMock
+        ), patch(
+            "src.services.users.users.check_limits_with_usage"
+        ), patch(
+            "src.services.users.users.enforce_signup_org_rate_limit"
+        ) as org_cap, patch(
+            "src.services.users.users.enforce_signup_total_rate_limit"
+        ) as total:
+            await create_user(
+                mock_request,
+                db,
+                admin_user,
+                _user_create("viasso", "viasso@test.com"),
+                org.id,
+                is_oauth=True,
+            )
+
+        org_cap.assert_called_once_with(org.id)
+        # The instance total's OAuth exemption predates #1476 (learnhouse#70)
+        # and is left as it was, so this half is pinned as unchanged rather
+        # than left to be read off the source.
+        total.assert_not_called()

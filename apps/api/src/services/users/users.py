@@ -152,7 +152,7 @@ async def create_user(
     # about to create an account and send an email uses up a limit.
     if invite_code:
         enforce_invite_signup_rate_limit(org_id, invite_code)
-    elif not is_oauth:
+    else:
         # FORK (kuploy-cloud#1476): this organization first, then the instance.
         # They bound different things and neither replaces the other — per-org
         # stops strangers in one organization spending another's allowance,
@@ -161,8 +161,27 @@ async def create_user(
         # limit above and neither of these, because the cap exists to stop
         # strangers minting accounts, not to fail a tenant's own intake at
         # learner 31.
+        #
+        # WHY AN SSO SIGN-UP IS COUNTED TOO, where it used to be exempt
+        # (review of PR 79, finding 1). On an Academy wired to a Kuploy
+        # instance as its sign-in, `_refuse_password_signup()` 403s the
+        # password route (`routers/users.py:181`), so the only way in is SSO,
+        # which arrives here with `is_oauth=True`. Exempting it put the cap
+        # exactly where it could never fire on the deployments #1476 was
+        # reported from — and :213 below still sends the welcome email on that
+        # path, which is the pain itself. Holding a Kuploy account is a real
+        # bound, but it is the instance's bound and nothing here measures it.
+        #
+        # An SSO cohort larger than the cap is refused for the rest of the
+        # hour. That is the same cost the password route already accepts and
+        # the same knob answers it: raise LEARNHOUSE_SIGNUP_ORG_HOURLY_CAP
+        # before a term starts.
         enforce_signup_org_rate_limit(org_id)
-        enforce_signup_total_rate_limit()
+        if not is_oauth:
+            # The instance total's OAuth exemption predates #1476 (learnhouse
+            # #70) and is left as it was: widening it bounds every Academy on
+            # the instance at once, which is not this issue's question.
+            enforce_signup_total_rate_limit()
 
     # Add user to database
     db_session.add(user)

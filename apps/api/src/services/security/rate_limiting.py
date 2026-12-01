@@ -218,7 +218,10 @@ def signup_org_hourly_cap() -> int:
     return value if value > 0 else SIGNUP_ORG_HOURLY_CAP_DEFAULT
 
 
-def raise_signup_throttled(retry_after: int) -> None:
+SIGNUP_THROTTLE_RETRY_AFTER = 15 * 60
+
+
+def raise_signup_throttled() -> None:
     """
     The ONE refusal every sign-up throttle raises (kuploy-cloud#1476).
 
@@ -229,16 +232,34 @@ def raise_signup_throttled(retry_after: int) -> None:
     so 429 answered "is this code real?" for free and without limit — the
     throttle was already spent, so each further guess cost nothing.
 
-    Every one of them now raises this: same status, same detail, same
-    Retry-After. A refusal says "try later" and nothing about the code. Keep it
-    that way — a caller-specific message here reopens the oracle, however
-    helpful it reads.
+    WHY IT TAKES NO ARGUMENT, which is the whole of the fix and was wrong in the
+    first version of this branch (review of PR 79, finding 1). Making the words
+    identical was not enough, because the CLOCK still answered the question. A
+    wrong code is refused by the acceptance throttle, 20 attempts over 15
+    minutes, so its remaining time can never exceed 900. A correct code passes
+    that exemption and can be refused deeper by a cap on a 1-hour window. Same
+    route, same body, measured: a wrong code came back `Retry-After: 900` and
+    "about 15 minute(s)", a correct one `Retry-After: 2400` and "about 40
+    minute(s)". Any figure above 900 could only have come from the deeper cap,
+    so the refusal still said "this code is real" -- the same answer, moved into
+    another field of the same response.
+
+    So no caller passes a figure and none can. One constant for every sign-up
+    refusal, and the response carries nothing that varies with which throttle
+    produced it.
+
+    WHY THE SHORTEST WINDOW, not the longest. The figure is now a hint rather
+    than a fact, so one of the two is going to be wrong. Reporting an hour makes
+    someone refused for 15 minutes wait 45 minutes they did not owe. Reporting
+    15 minutes has an hour-capped caller come back early and be refused again,
+    which costs them a retry and nothing else. A class waiting out somebody
+    else's hour is the worse of the two.
     """
-    minutes = max(1, retry_after // 60)
+    minutes = max(1, SIGNUP_THROTTLE_RETRY_AFTER // 60)
     raise HTTPException(
         status_code=429,
         detail=f"Too many sign-up attempts. Please try again in about {minutes} minute(s).",
-        headers={"Retry-After": str(retry_after)},
+        headers={"Retry-After": str(SIGNUP_THROTTLE_RETRY_AFTER)},
     )
 
 
@@ -298,13 +319,15 @@ def check_invite_lookup_rate_limit(request: Request, org_id: int) -> Tuple[bool,
 
 
 def _enforce_signup_limit(key: str, max_attempts: int) -> None:
-    is_allowed, _, retry_after = check_rate_limit(
+    is_allowed, _count, _retry_after = check_rate_limit(
         key=key,
         max_attempts=max_attempts,
         window_seconds=60 * 60  # 1 hour
     )
     if not is_allowed:
-        raise_signup_throttled(retry_after)
+        # The real remaining time is dropped on purpose rather than plumbed
+        # through to the response: see `raise_signup_throttled`.
+        raise_signup_throttled()
 
 
 def check_verification_resend_rate_limit(email: str) -> Tuple[bool, int]:
