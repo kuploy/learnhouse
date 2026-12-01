@@ -66,6 +66,7 @@ optional: the feature stays disabled or uses a runtime fallback when the variabl
 | `LEARNHOUSE_KUPLOY_CLIENT_ID` | OAuth client ID the instance stores for this Academy. | string | unset | Web, API |
 | `LEARNHOUSE_KUPLOY_CLIENT_SECRET` | Shared secret for that client. Also the key the API verifies the instance's ID token with, so it must match exactly. | secret string | unset | Web, API |
 | `LEARNHOUSE_KUPLOY_SITE_NAME` | What the sign-in button calls the instance. Falls back to the issuer's hostname. | string | issuer hostname | Web |
+| `LEARNHOUSE_SIGNUP_ORG_HOURLY_CAP` | How many people may sign themselves up to one organization in an hour, without an invite. Raise it before a term starts if a large group will register themselves on the day. Learners who arrive with an invite code are not counted. Takes effect on restart; a value that is not a whole number above zero is ignored and 30 is used. | integer | `30` | API |
 
 ## Web runtime
 
