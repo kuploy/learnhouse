@@ -334,9 +334,10 @@ async def _resolve_signup_org_id(
 
     It does NOT say a join will happen (review of PR 79 at `9d62733b1`).
     `join_open_org` returns after this call when the org has no config row and
-    when its `signup_mode` is not "open", so a stranger reaching an
-    invite-only tenant is counted against that tenant's hour and then joins
-    nothing. The bucket it fills gates only arrivals that were never going to
+    when its `signup_mode` is not "open", and it also swallows the 403
+    `check_limits_with_usage` raises when a free-plan tenant is already at its
+    member limit. So a stranger reaching an invite-only or a full tenant is
+    counted against that tenant's hour and then joins nothing. The bucket it fills gates only arrivals that were never going to
     join, which is why this is written down rather than fixed here: refusing
     them earlier needs the join's own gates read before the account exists,
     and that is a wider change than #1476.
