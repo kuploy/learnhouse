@@ -110,6 +110,14 @@ async def signWithGoogle(
     org_id: Optional[int] = None,
     current_user=Depends(get_current_user),
     db_session: AsyncSession = Depends(get_db_session),
+    # FORK (kuploy-cloud#1508, review of PR 80 finding 1): the org the browser
+    # asked for, BEFORE the invite gate cleared it. `org_id` arrives here as
+    # `None` for every uninvited arrival, so without this the cap had no tenant
+    # to charge on a multi-tenancy instance and fell through to the instance
+    # total -- one Academy's strangers spending a ceiling every Academy on the
+    # machine shares. The Kuploy path already takes it (`routers/auth.py:594`)
+    # and for the same reason.
+    requested_org_id: int | None = None,
 ):
     # Google
     google_user = await get_google_user_info(access_token)
@@ -220,11 +228,13 @@ async def signWithGoogle(
             # `check_rate_limit` fails in: a Redis outage raises out of here as
             # a 500 rather than a 503. That is kuploy-cloud#1509, deliberately
             # one issue for all of them rather than a second shape here.
-            # `None`, not `org_id`, and the two are the same value here: this
-            # is the `org_id is None` arm. Written as the literal so the call
-            # reads as what it asks -- "whose intake is an account with no org
-            # of its own" -- rather than looking like it forwards something.
-            signup_org_id = await resolve_signup_org_id(None, db_session)
+            # `requested_org_id`, not `org_id`: this is the arm where the
+            # invite gate cleared `org_id`, so it is `None` for everyone here
+            # and charging on it would charge nobody. What the cap wants is
+            # whose intake this was, which is what the browser asked for.
+            signup_org_id = await resolve_signup_org_id(
+                requested_org_id, db_session
+            )
             if signup_org_id is not None:
                 enforce_signup_org_rate_limit(signup_org_id)
             else:

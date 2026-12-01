@@ -1778,9 +1778,8 @@ class TestGoogleSignupCap:
         """FORK (kuploy-cloud#1508): a bound, not a hole.
 
         Where no organization resolves there is no tenant to protect, only the
-        mail, so the instance total stands in. Without this the uncapped case
-        walks back in through the multi-tenancy door, where the resolver hands
-        the requested id back unchanged -- and on this path that is `None`.
+        mail, so the instance total stands in. That is the arrival with no org
+        at all: no invite, and no organization asked for.
         """
         with patch(
             "src.services.auth.utils.get_google_user_info",
@@ -1805,6 +1804,101 @@ class TestGoogleSignupCap:
 
         org_cap.assert_not_called()
         total.assert_called_once_with()
+
+    @pytest.mark.asyncio
+    async def test_a_multi_tenant_google_stranger_is_charged_to_the_org_asked_for(
+        self, mock_request, db, org
+    ):
+        """FORK (kuploy-cloud#1508): review of PR 80, finding 1.
+
+        The first version passed a literal `None` to the resolver, and on
+        multi tenancy the resolver hands back what it was given -- so no org
+        resolved, the per-org cap was never called, and every Google stranger
+        on every Academy spent the ONE instance total the whole machine shares.
+        That is the cross-tenant allowance-spending the per-org cap exists to
+        stop, and the docs row promised a per-organization ceiling an operator
+        could not in fact raise or lower for Google.
+
+        `org_id` cannot carry it: the invite gate clears it for exactly the
+        arrivals this arm serves (`routers/auth.py:574`). `requested_org_id` is
+        what the browser asked for, kept at `routers/auth.py:495` for this, and
+        validated to be a real organization at `:502-511` before it is kept.
+
+        A mutation could not have found this. Swapping the literal `None` for
+        `org_id` is the same program in this arm, which is why 8 of 8 mutants
+        died over a missing argument.
+        """
+        multi = Mock()
+        multi.hosting_config.tenancy = "multi"
+        with patch(
+            "src.services.auth.utils.get_google_user_info",
+            new_callable=AsyncMock,
+            return_value=self._google("multi@gmail.com"),
+        ), patch(
+            "src.services.auth.kuploy.get_learnhouse_config", return_value=multi
+        ), patch(
+            "src.services.auth.utils.enforce_signup_org_rate_limit"
+        ) as org_cap, patch(
+            "src.services.auth.utils.enforce_signup_total_rate_limit"
+        ) as total, patch(
+            "src.services.auth.utils.create_user_without_org",
+            new_callable=AsyncMock,
+            return_value=SimpleNamespace(id=14, email="multi@gmail.com"),
+        ):
+            await signWithGoogle(
+                mock_request,
+                "tok",
+                "multi@gmail.com",
+                None,
+                AnonymousUser(),
+                db,
+                requested_org_id=org.id,
+            )
+
+        org_cap.assert_called_once_with(org.id)
+        total.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_single_tenant_google_stranger_ignores_the_org_asked_for(
+        self, mock_request, db, org
+    ):
+        """FORK (kuploy-cloud#1508): the resolver decides, not the browser.
+
+        On single tenancy the id riding on the cookie is not the answer: the
+        instance has one intake and `join_open_org` takes the default org
+        whatever arrived. So forwarding `requested_org_id` unresolved would
+        charge an organization that is not the one the account lands in -- the
+        drift the resolver was lifted out of `join_open_org` to prevent.
+
+        The requested id here is deliberately an organization that does not
+        exist, so passing it through cannot accidentally agree.
+        """
+        single = Mock()
+        single.hosting_config.tenancy = "single"
+        with patch(
+            "src.services.auth.utils.get_google_user_info",
+            new_callable=AsyncMock,
+            return_value=self._google("cookie@gmail.com"),
+        ), patch(
+            "src.services.auth.kuploy.get_learnhouse_config", return_value=single
+        ), patch(
+            "src.services.auth.utils.enforce_signup_org_rate_limit"
+        ) as org_cap, patch(
+            "src.services.auth.utils.create_user_without_org",
+            new_callable=AsyncMock,
+            return_value=SimpleNamespace(id=15, email="cookie@gmail.com"),
+        ):
+            await signWithGoogle(
+                mock_request,
+                "tok",
+                "cookie@gmail.com",
+                None,
+                AnonymousUser(),
+                db,
+                requested_org_id=org.id + 4242,
+            )
+
+        org_cap.assert_called_once_with(org.id)
 
     @pytest.mark.asyncio
     async def test_an_invited_google_learner_is_counted_by_neither_cap(
@@ -1845,6 +1939,50 @@ class TestGoogleSignupCap:
         total.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_a_returning_google_account_is_charged_nothing(
+        self, mock_request, db, admin_user
+    ):
+        """FORK (kuploy-cloud#1508): review of PR 80, the core reviewer's MUT-B.
+
+        This pins WHOM the cap must spare. Every other test here asks whether
+        it fires, and that one-sidedness let a mutation live: the same four
+        lines added above `# For existing users` charged the cap on the
+        returning-user path, and 3533 tests stayed green.
+
+        What that mutant does in production is worse than an uncapped intake.
+        `enforce_signup_org_rate_limit` raises a 429, so on a single-tenancy
+        Academy the 31st SIGN-IN of the hour is refused and everyone who
+        already has an account is shut out until the window rolls. A sign-up
+        cap would have become a sign-in cap.
+
+        `admin_user` already holds a row for this address, so
+        `signWithGoogle`'s `if not user:` is False and no account is created.
+        """
+        with patch(
+            "src.services.auth.utils.get_google_user_info",
+            new_callable=AsyncMock,
+            return_value=self._google("admin@test.com"),
+        ), patch(
+            "src.services.auth.utils.enforce_signup_org_rate_limit"
+        ) as org_cap, patch(
+            "src.services.auth.utils.enforce_signup_total_rate_limit"
+        ) as total, patch(
+            "src.services.auth.utils.create_user_without_org",
+            new_callable=AsyncMock,
+        ) as created, patch(
+            "src.services.auth.utils.create_user", new_callable=AsyncMock
+        ) as created_with_org:
+            returning = await signWithGoogle(
+                mock_request, "tok", "admin@test.com", None, AnonymousUser(), db
+            )
+
+        assert returning.id == admin_user.id, "the existing row, not a new one"
+        created.assert_not_called()
+        created_with_org.assert_not_called()
+        org_cap.assert_not_called()
+        total.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_a_redis_outage_fails_this_cap_the_way_it_fails_the_others(
         self, mock_request, db
     ):
@@ -1852,7 +1990,7 @@ class TestGoogleSignupCap:
 
         `check_rate_limit` catches nothing (`rate_limiting.py:109-131`), so a
         Redis outage leaves a bare `ConnectionError` to surface as a 500 at all
-        eighteen of its call sites. That shape is wrong, and it is wrong
+        eighteen of its call sites outside the tests. That shape is wrong, and it is wrong
         everywhere, so #1509 fixes it in one place rather than here.
 
         What this pins is that the Google cap is IN that one place: it lets the

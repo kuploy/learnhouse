@@ -82,6 +82,65 @@ async def test_third_party_login_non_google_org_id_uses_body_email(db, org):
     assert exc_info.value.detail == "Unsupported provider"
 
 
+@pytest.mark.asyncio
+async def test_google_sign_in_is_handed_the_org_asked_for(db, org):
+    """FORK (kuploy-cloud#1508): the kwarg no unit test could see.
+
+    The sign-up cap inside `signWithGoogle` charges the organization the
+    browser asked for, and the handler only has it because this call site
+    forwards `requested_org_id`. Delete that one word and every test of the
+    cap still passes, because they all call `signWithGoogle` directly -- so
+    the cap would quietly fall back to the instance total that every Academy
+    on the machine shares. The Kuploy branch below it has the same word.
+
+    No pending invite here, which is the case that matters: the gate clears
+    `org_id` to None a few lines up, and `requested_org_id` is what survives
+    it (`routers/auth.py:495`).
+    """
+    body = SimpleNamespace(
+        email="stranger@example.com",
+        provider="google",
+        access_token="tok",
+    )
+    mock_redis = Mock(get=Mock(return_value=None), close=Mock())
+    mock_config = SimpleNamespace(
+        redis_config=SimpleNamespace(redis_connection_string="redis://localhost:6379")
+    )
+
+    with patch(
+        "src.routers.auth.get_learnhouse_config", return_value=mock_config
+    ), patch("redis.Redis.from_url", return_value=mock_redis), patch(
+        "src.routers.auth.get_google_user_info",
+        new_callable=AsyncMock,
+        return_value={"email": "stranger@example.com", "email_verified": True},
+    ), patch(
+        "src.routers.auth.signWithGoogle",
+        new_callable=AsyncMock,
+        return_value=SimpleNamespace(
+            id=99,
+            user_uuid="user_stranger",
+            username="stranger",
+            first_name="Awa",
+            last_name="Diop",
+            email="stranger@example.com",
+        ),
+    ) as signed, patch(
+        "src.routers.auth.set_auth_cookies"
+    ):
+        await third_party_login(
+            request=SimpleNamespace(),
+            response=Response(),
+            body=body,
+            org_id=org.id,
+            current_user=AnonymousUser(),
+            db_session=db,
+        )
+
+    assert signed.await_args.kwargs["requested_org_id"] == org.id
+    # And the gate did clear the other one, so the kwarg is the only carrier.
+    assert signed.await_args.args[3] is None
+
+
 class TestKuployJoinsOpenOrg:
     """kuploy/learnhouse#36: the operator's own sign-in must not leave a guest."""
 
