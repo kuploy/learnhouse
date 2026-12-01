@@ -64,7 +64,11 @@ from src.security.features_utils.usage import (
     increase_feature_usage,
 )
 from src.services.security.account_lockout import update_login_info
-from src.services.security.rate_limiting import get_client_ip
+from src.services.security.rate_limiting import (
+    enforce_signup_org_rate_limit,
+    enforce_signup_total_rate_limit,
+    get_client_ip,
+)
 from src.services.users.users import create_user, create_user_without_org
 
 logger = logging.getLogger(__name__)
@@ -224,6 +228,45 @@ async def signWithKuploy(
                 is_oauth=True,
                 signup_provider=SIGNUP_PROVIDER,
             )
+        # FORK (kuploy-cloud#1476): the UNINVITED sign-up is capped here.
+        #
+        # This is the one open intake on an Academy wired to a Kuploy instance
+        # as its sign-in: `_refuse_password_signup()` 403s the password route
+        # (`routers/users.py:181`), and an address with no pending invite
+        # arrives with `org_id = None` (`routers/auth.py:574`), so it misses
+        # every cap inside `create_user`. `join_open_org` below then makes the
+        # account a member and `users/users.py:398` sends the welcome email —
+        # "many Academy accounts, each sending an email from our domain",
+        # which is the issue verbatim.
+        #
+        # BEFORE the account exists, not after, because the email goes out
+        # inside `create_user_without_org` and a cap that fires afterwards has
+        # already let the thing it bounds happen.
+        #
+        # ON THE ORG THE JOIN WILL RESOLVE TO, by the same helper the join
+        # uses, so the account is counted against the organization it is about
+        # to land in rather than the id the browser happened to send. Where no
+        # org resolves there is nothing to count against, so the instance
+        # total stands in: a bound rather than a hole.
+        #
+        # IT FAILS CLOSED, AND THAT IS A CHOICE (review of PR 79 at
+        # `89281a538`, finding 1). `check_rate_limit` does not catch its own
+        # Redis errors, so an outage raises out of here and the sign-up gets a
+        # 500 rather than a refusal — while two steps earlier the same request
+        # catches exactly that and degrades to "no invite found"
+        # (`routers/auth.py:553`). One request therefore fails open on the
+        # invite gate and hard on the cap. Closed is the right side for a cap:
+        # an outage that let every arrival through is the flood #1476 is
+        # about, and on these Academies SSO is the only way in. What is wrong
+        # is the SHAPE, a bare `ConnectionError` surfacing as a 500 instead of
+        # a 503 with `Retry-After`, and that is true of every caller of
+        # `check_rate_limit`, not this one — kuploy-cloud#1509.
+        signup_org_id = await _resolve_signup_org_id(requested_org_id, db_session)
+        if signup_org_id is not None:
+            enforce_signup_org_rate_limit(signup_org_id)
+        else:
+            enforce_signup_total_rate_limit()
+
         created = await create_user_without_org(
             request,
             db_session,
@@ -290,6 +333,49 @@ async def signWithKuploy(
     return UserRead.model_validate(user)
 
 
+async def _resolve_signup_org_id(
+    requested_org_id: Optional[int], db_session: AsyncSession
+) -> Optional[int]:
+    """
+    Which organization a fresh SSO account belongs to.
+
+    Pulled out of `join_open_org` (kuploy-cloud#1476) so the sign-up cap and
+    the join agree on WHICH ORG ID, and on nothing more than that. The cap has
+    to be charged before the account exists and the join happens after it, so
+    the two cannot share one lookup — they share this function instead, and a
+    change to the rule moves both.
+
+    It does NOT say a join will happen (review of PR 79 at `9d62733b1`).
+    `join_open_org` returns after this call when the org has no config row and
+    when its `signup_mode` is not "open", and it also swallows the 403
+    `check_limits_with_usage` raises when a free-plan tenant is already at its
+    member limit. So a stranger reaching an invite-only or a full tenant is
+    counted against that tenant's hour and then joins nothing. The bucket it
+    fills gates only arrivals that were never going to join, which is why this
+    is written down rather than fixed here: refusing them earlier needs the
+    join's own gates read before the account exists, and that is a wider
+    change than #1476.
+
+    A single-tenancy instance has one org and picks it the way /instance/info
+    does, because the id the browser sends rides on a cookie that can fail to
+    arrive.
+    """
+    org_id = requested_org_id
+    if get_learnhouse_config().hosting_config.tenancy == "single":
+        # Same choice as /instance/info: slug "default", else the oldest.
+        default_org = (
+            await db_session.execute(
+                select(Organization).where(Organization.slug == "default")
+            )
+        ).scalars().first() or (
+            await db_session.execute(
+                select(Organization).order_by(Organization.id).limit(1)
+            )
+        ).scalars().first()
+        org_id = default_org.id if default_org else None
+    return org_id
+
+
 async def join_open_org(
     user_id: int, requested_org_id: int | None, db_session: AsyncSession
 ) -> None:
@@ -303,19 +389,7 @@ async def join_open_org(
     exists and a failed join only leaves the "join" button in place.
     """
     try:
-        org_id = requested_org_id
-        if get_learnhouse_config().hosting_config.tenancy == "single":
-            # Same choice as /instance/info: slug "default", else the oldest.
-            default_org = (
-                await db_session.execute(
-                    select(Organization).where(Organization.slug == "default")
-                )
-            ).scalars().first() or (
-                await db_session.execute(
-                    select(Organization).order_by(Organization.id).limit(1)
-                )
-            ).scalars().first()
-            org_id = default_org.id if default_org else None
+        org_id = await _resolve_signup_org_id(requested_org_id, db_session)
         if org_id is None:
             return
 

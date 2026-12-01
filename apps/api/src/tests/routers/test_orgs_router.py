@@ -508,3 +508,60 @@ class TestUploadAndListingEndpoints:
 
         assert response.status_code == 200
         assert response.json()["usage"] == {}
+
+
+class TestInviteLookupRateLimit:
+    """FORK (kuploy-cloud#1476): the lookup route is throttled, and ambiguously.
+
+    `GET /orgs/{id}/invites/code/{code}` answers 200 for a real code and 404
+    for a fake one, and `rbac_check` returns True for any "read", so a
+    signed-out caller can walk codes. The route's documented 403 never fires.
+    Capping the lookups is the only thing standing in the way.
+
+    The refusal is compared against `raise_signup_throttled`'s own output, not
+    a typed literal, for the same reason as the users-router pin: if someone
+    gives this route a message of its own, 429 starts answering "is this code
+    real?" again.
+    """
+
+    async def test_lookups_past_the_cap_get_the_shared_refusal(self, client):
+        """FORK (kuploy-cloud#1476)"""
+        from src.services.security.rate_limiting import raise_signup_throttled
+
+        with pytest.raises(HTTPException) as refused:
+            raise_signup_throttled()
+        expected = refused.value
+
+        with patch(
+            "src.routers.orgs.orgs.check_invite_lookup_rate_limit",
+            return_value=(False, 600),
+        ), patch(
+            "src.routers.orgs.orgs.get_invite_code",
+            new_callable=AsyncMock,
+            return_value={"ok": True},
+        ) as lookup:
+            response = await client.get("/api/v1/orgs/1/invites/code/abc123")
+
+        assert response.status_code == expected.status_code
+        assert response.json()["detail"] == expected.detail
+        assert response.headers["retry-after"] == expected.headers["Retry-After"]
+        assert "code" not in response.json()["detail"].lower()
+        # Refused BEFORE the lookup, or the cap would not stop the walk: the
+        # answer is what leaks, so a spent cap must not reach the database.
+        lookup.assert_not_awaited()
+
+    async def test_a_lookup_under_the_cap_is_answered(self, client):
+        """FORK (kuploy-cloud#1476): the cap is a ceiling, not a closed door."""
+        with patch(
+            "src.routers.orgs.orgs.check_invite_lookup_rate_limit",
+            return_value=(True, 0),
+        ), patch(
+            "src.routers.orgs.orgs.get_invite_code",
+            new_callable=AsyncMock,
+            return_value={"ok": True},
+        ) as lookup:
+            response = await client.get("/api/v1/orgs/1/invites/code/abc123")
+
+        assert response.status_code == 200
+        assert response.json()["ok"] is True
+        lookup.assert_awaited_once()

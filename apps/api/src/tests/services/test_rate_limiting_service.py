@@ -4,8 +4,10 @@ import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
 
+from src.services.security import rate_limiting
 from src.services.security.rate_limiting import (
     RateLimitExceeded,
+    SIGNUP_THROTTLE_RETRY_AFTER,
     _is_trusted_proxy,
     check_api_token_rate_limit,
     check_email_verification_rate_limit,
@@ -15,8 +17,14 @@ from src.services.security.rate_limiting import (
     check_refresh_rate_limit,
     check_signup_email_rate_limit,
     enforce_signup_total_rate_limit,
+    enforce_signup_org_rate_limit,
     enforce_invite_signup_rate_limit,
     check_invite_acceptance_rate_limit,
+    check_invite_lookup_rate_limit,
+    raise_signup_throttled,
+    signup_org_hourly_cap,
+    SIGNUP_ORG_HOURLY_CAP_DEFAULT,
+    SIGNUP_ORG_HOURLY_CAP_ENV,
     check_signup_rate_limit,
     check_verification_resend_rate_limit,
     get_client_ip,
@@ -371,4 +379,236 @@ def test_signup_total_refuses_when_full():
         enforce_signup_total_rate_limit()
 
     assert exc_info.value.status_code == 429
-    assert exc_info.value.headers == {"Retry-After": "600"}
+    # FORK (kuploy-cloud#1476): the refusal reports a constant, not the 600 the
+    # stub handed back. Echoing the real figure was the oracle -- see
+    # `raise_signup_throttled`.
+    assert exc_info.value.headers == {
+        "Retry-After": str(SIGNUP_THROTTLE_RETRY_AFTER)
+    }
+
+
+# ---------------------------------------------------------------------------
+# FORK (kuploy-cloud#1476): the per-organization cap, its override, and the one
+# refusal they all raise.
+# ---------------------------------------------------------------------------
+
+
+def test_signup_org_cap_is_30_an_hour_per_organization(monkeypatch):
+    """Pins the number, the window AND the key's org dimension.
+
+    The key is the point as much as the count: `signup_org` without the org id
+    would be a second instance-wide total wearing a per-org name, and the
+    organization whose learners it refuses would be whichever one signed up
+    first.
+    """
+    monkeypatch.delenv(SIGNUP_ORG_HOURLY_CAP_ENV, raising=False)
+    with patch(
+        "src.services.security.rate_limiting.check_rate_limit",
+        return_value=(True, 1, 9),
+    ) as mock_check:
+        enforce_signup_org_rate_limit(7)
+
+    mock_check.assert_called_once_with(
+        key="signup_org:7",
+        max_attempts=30,
+        window_seconds=60 * 60,
+    )
+
+
+def test_the_org_cap_and_the_instance_total_are_different_keys(monkeypatch):
+    """They sit beside each other, so neither may answer for the other.
+
+    If one were renamed onto the other's key, a single counter would serve both
+    and whichever fired first would hide the other entirely.
+    """
+    monkeypatch.delenv(SIGNUP_ORG_HOURLY_CAP_ENV, raising=False)
+    keys = []
+    with patch(
+        "src.services.security.rate_limiting.check_rate_limit",
+        side_effect=lambda **kw: keys.append((kw["key"], kw["max_attempts"])) or (True, 1, 9),
+    ):
+        enforce_signup_org_rate_limit(7)
+        enforce_signup_total_rate_limit()
+
+    assert keys == [("signup_org:7", 30), ("signup_total", 100)]
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ("75", 75),
+        ("  42  ", 42),
+        ("1", 1),
+        # Anything that is not a positive whole number leaves the cap at 30.
+        # An operator typo must not take sign-up down, and must not remove the
+        # ceiling either.
+        ("abc", SIGNUP_ORG_HOURLY_CAP_DEFAULT),
+        ("", SIGNUP_ORG_HOURLY_CAP_DEFAULT),
+        ("0", SIGNUP_ORG_HOURLY_CAP_DEFAULT),
+        ("-5", SIGNUP_ORG_HOURLY_CAP_DEFAULT),
+        ("12.5", SIGNUP_ORG_HOURLY_CAP_DEFAULT),
+    ],
+)
+def test_the_operator_override_is_read_and_validated(monkeypatch, value, expected):
+    monkeypatch.setenv(SIGNUP_ORG_HOURLY_CAP_ENV, value)
+    assert signup_org_hourly_cap() == expected
+
+
+def test_the_override_is_unset_by_default(monkeypatch):
+    monkeypatch.delenv(SIGNUP_ORG_HOURLY_CAP_ENV, raising=False)
+    assert signup_org_hourly_cap() == 30
+
+
+def test_the_override_is_read_per_call_not_at_import(monkeypatch):
+    """An operator restarts the pod; they do not rebuild the image.
+
+    Reading the environment once at import would freeze the cap at whatever the
+    module first saw, and a changed setting would be silently ignored.
+    """
+    monkeypatch.setenv(SIGNUP_ORG_HOURLY_CAP_ENV, "11")
+    assert signup_org_hourly_cap() == 11
+    monkeypatch.setenv(SIGNUP_ORG_HOURLY_CAP_ENV, "22")
+    assert signup_org_hourly_cap() == 22
+
+
+def test_the_override_moves_the_cap_actually_enforced(monkeypatch):
+    """The override is wired to the limit, not merely readable."""
+    monkeypatch.setenv(SIGNUP_ORG_HOURLY_CAP_ENV, "90")
+    with patch(
+        "src.services.security.rate_limiting.check_rate_limit",
+        return_value=(True, 1, 9),
+    ) as mock_check:
+        enforce_signup_org_rate_limit(7)
+
+    assert mock_check.call_args.kwargs["max_attempts"] == 90
+
+
+def test_invite_lookups_are_capped_per_ip_and_org(monkeypatch):
+    monkeypatch.delenv(SIGNUP_ORG_HOURLY_CAP_ENV, raising=False)
+    request = _request(client_host="203.0.113.9")
+
+    with patch(
+        "src.services.security.rate_limiting.get_client_ip",
+        return_value="203.0.113.9",
+    ), patch(
+        "src.services.security.rate_limiting.check_rate_limit",
+        return_value=(False, 31, 600),
+    ) as mock_check:
+        allowed, retry_after = check_invite_lookup_rate_limit(request, 7)
+
+    assert allowed is False
+    assert retry_after == 600
+    mock_check.assert_called_once_with(
+        key="invite_lookup:7:203.0.113.9",
+        max_attempts=30,
+        window_seconds=60 * 60,
+    )
+
+
+def test_the_lookup_cap_follows_the_operator_override(monkeypatch):
+    """One setting raises the intake and the lookups it takes to use it."""
+    monkeypatch.setenv(SIGNUP_ORG_HOURLY_CAP_ENV, "90")
+    request = _request(client_host="203.0.113.9")
+
+    with patch(
+        "src.services.security.rate_limiting.get_client_ip",
+        return_value="203.0.113.9",
+    ), patch(
+        "src.services.security.rate_limiting.check_rate_limit",
+        return_value=(True, 1, 9),
+    ) as mock_check:
+        check_invite_lookup_rate_limit(request, 7)
+
+    assert mock_check.call_args.kwargs["max_attempts"] == 90
+
+
+def _refusal(call):
+    with pytest.raises(HTTPException) as caught:
+        call()
+    return caught.value
+
+
+def test_every_signup_throttle_raises_the_same_refusal(monkeypatch):
+    """The oracle close, at the service end.
+
+    A signed-out caller on the invite route can be refused by the IP throttle
+    with a wrong code, or by a sign-up cap with a correct one. While those two
+    said different things, the 429 answered "is this code real?" — and the
+    throttle was already spent, so each further guess was free.
+
+    Status, detail and Retry-After must match across all of them. Give any one
+    of them a message of its own and this fails.
+
+    EACH ONE IS ASKED UNDER A DIFFERENT REMAINING TIME, which the first version
+    of this test did not do: it stubbed one figure for all four, so every
+    refusal echoed the same 600 and the set collapsed to one shape for the wrong
+    reason. The leak was precisely that the figure varied -- a wrong code could
+    never exceed 900, a correct one refused deeper could read 2400 -- so a pin
+    that holds the figure still cannot see it (review of PR 79, finding 1).
+    """
+    monkeypatch.delenv(SIGNUP_ORG_HOURLY_CAP_ENV, raising=False)
+    cases = [
+        (30, lambda: enforce_signup_org_rate_limit(7)),
+        (900, lambda: enforce_signup_total_rate_limit()),
+        (2400, lambda: enforce_invite_signup_rate_limit(7, "CODE1234")),
+        (3599, lambda: raise_signup_throttled()),
+    ]
+    refusals = []
+    for remaining, call in cases:
+        with patch(
+            "src.services.security.rate_limiting.check_rate_limit",
+            return_value=(False, 999, remaining),
+        ):
+            refusals.append(_refusal(call))
+
+    shapes = {(r.status_code, r.detail, tuple(sorted((r.headers or {}).items()))) for r in refusals}
+    assert len(shapes) == 1, f"refusals differ: {shapes}"
+    one = refusals[0]
+    assert one.status_code == 429
+    assert one.headers["Retry-After"] == str(SIGNUP_THROTTLE_RETRY_AFTER)
+    # Says nothing about a code, and nothing about a clock.
+    assert "code" not in one.detail.lower()
+
+
+def test_the_refusal_sentence_carries_no_figure(monkeypatch):
+    """The words must not promise a time (review of PR 79 at 69f16183d).
+
+    A constant cannot be true for both windows. A tenant refused by the
+    hour-long cap at minute 1 used to be told "about 15 minute(s)" and was
+    still refused at 15. So the sentence says nothing about when, and
+    `Retry-After` carries the shortest window as a floor.
+
+    Asserted as "no digits at all", and under a moved constant, because the
+    failure this guards against is someone reading the number back out of
+    `SIGNUP_THROTTLE_RETRY_AFTER` into the sentence -- which is exactly how the
+    clock leaked the first time.
+    """
+    monkeypatch.setattr(rate_limiting, "SIGNUP_THROTTLE_RETRY_AFTER", 2400)
+    refusal = _refusal(lambda: raise_signup_throttled())
+    assert not any(ch.isdigit() for ch in refusal.detail), refusal.detail
+    assert refusal.headers["Retry-After"] == "2400"
+
+
+def test_the_reported_figure_is_the_shortest_window_in_play():
+    """FORK (kuploy-cloud#1476): the constant tracks the acceptance throttle.
+
+    `raise_signup_throttled`'s docstring argues for the SHORTEST of the two
+    windows, so that nobody waits out an hour they did not owe. That argument
+    is only true while the constant really is the shorter one, and the two live
+    in different functions. So the acceptance throttle's window is read from
+    the call it makes, not copied here.
+    """
+    seen = {}
+
+    def record(*, key, max_attempts, window_seconds):
+        seen["window"] = window_seconds
+        return (True, 0, 0)
+
+    with patch(
+        "src.services.security.rate_limiting.check_rate_limit", side_effect=record
+    ):
+        check_invite_acceptance_rate_limit(_request("203.0.113.9"), 7)
+
+    assert SIGNUP_THROTTLE_RETRY_AFTER == seen["window"] == 15 * 60
+    # And it is shorter than the window the sign-up caps run on.
+    assert SIGNUP_THROTTLE_RETRY_AFTER < 60 * 60
