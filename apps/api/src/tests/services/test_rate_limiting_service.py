@@ -15,6 +15,8 @@ from src.services.security.rate_limiting import (
     check_refresh_rate_limit,
     check_signup_email_rate_limit,
     enforce_signup_total_rate_limit,
+    enforce_invite_signup_rate_limit,
+    check_invite_acceptance_rate_limit,
     check_signup_rate_limit,
     check_verification_resend_rate_limit,
     get_client_ip,
@@ -330,6 +332,34 @@ def test_signup_total_is_100_an_hour_for_the_instance():
         key="signup_total",
         max_attempts=100,
         window_seconds=60 * 60,
+    )
+
+
+@pytest.mark.parametrize(
+    "call, key, attempts, window",
+    [
+        (lambda: enforce_invite_signup_rate_limit(3, "CODE1234"), "signup_invite:3:CODE1234", 100, 60 * 60),
+        (lambda: check_signup_email_rate_limit(" A@Test.com "), "signup_email:a@test.com", 10, 60 * 60),
+        (
+            lambda: check_invite_acceptance_rate_limit(
+                Mock(client=Mock(host="1.2.3.4"), headers={}), 3
+            ),
+            "invite_accept:3:1.2.3.4",
+            20,
+            15 * 60,
+        ),
+    ],
+)
+def test_signup_limits_keep_their_count_and_window(call, key, attempts, window):
+    """FORK (kuploy): pins the numbers."""
+    with patch(
+        "src.services.security.rate_limiting.check_rate_limit",
+        return_value=(True, 1, 9),
+    ) as mock_check:
+        call()
+
+    mock_check.assert_called_once_with(
+        key=key, max_attempts=attempts, window_seconds=window
     )
 
 

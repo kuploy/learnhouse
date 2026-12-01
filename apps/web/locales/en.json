@@ -1924,6 +1924,10 @@
           "upload_image": "Upload Image",
           "upload_video": "Upload Video",
           "gallery": "Gallery",
+          "remove": "Remove",
+          "removing": "Removing...",
+          "removed": "Cover removed",
+          "remove_failed": "Failed to remove the cover",
           "tabs": {
             "image": "Image",
             "video": "Video"

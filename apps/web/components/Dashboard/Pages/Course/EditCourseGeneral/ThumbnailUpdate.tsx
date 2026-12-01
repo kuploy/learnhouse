@@ -1,8 +1,8 @@
-import { useCourse } from '@components/Contexts/CourseContext'
+import { useCourse, useCourseDispatch } from '@components/Contexts/CourseContext'
 import { useOrg } from '@components/Contexts/OrgContext'
-import { updateCourseThumbnail } from '@services/courses/courses'
+import { updateCourse, updateCourseThumbnail } from '@services/courses/courses'
 import { getCourseThumbnailMediaDirectory } from '@services/media/media'
-import { ArrowBigUpDash, UploadCloud, Image as ImageIcon, Video } from 'lucide-react'
+import { ArrowBigUpDash, UploadCloud, Image as ImageIcon, Video, Trash2 } from 'lucide-react'
 import { useLHSession } from '@components/Contexts/LHSessionContext'
 import React, { useState, useEffect, useRef } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
@@ -11,6 +11,7 @@ import UnsplashImagePicker from './UnsplashImagePicker'
 import toast from 'react-hot-toast'
 import { useTranslation } from 'react-i18next'
 import { SafeImage, SafeVideo } from '@components/Objects/SafeImage'
+import { revalidateTags } from '@services/utils/ts/requests'
 
 const MAX_FILE_SIZE = 8_000_000; // 8MB for images
 const MAX_VIDEO_FILE_SIZE = 100_000_000; // 100MB for videos
@@ -31,14 +32,20 @@ function ThumbnailUpdate({ thumbnailType }: ThumbnailUpdateProps) {
   const imageInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
   const course = useCourse() as any
+  const courseDispatch = useCourseDispatch()
   const session = useLHSession() as any;
   const org = useOrg() as any
   const queryClient = useQueryClient()
   const [localThumbnail, setLocalThumbnail] = useState<{ file: File; url: string; type: 'image' | 'video' } | null>(null)
   const [isLoading, setIsLoading] = useState(false)
+  const [isRemoving, setIsRemoving] = useState(false)
   const [showUnsplashPicker, setShowUnsplashPicker] = useState(false)
   const [activeTab, setActiveTab] = useState<TabType>('image')
   const withUnpublishedActivities = course ? course.withUnpublishedActivities : false
+  // Read at the moment the remove request comes back, so an edit typed while it was in
+  // flight is not treated as part of the removal.
+  const isSavedRef = useRef(course.isSaved)
+  isSavedRef.current = course.isSaved
 
   // Set initial active tab based on thumbnailType
   useEffect(() => {
@@ -128,9 +135,86 @@ function ThumbnailUpdate({ thumbnailType }: ThumbnailUpdateProps) {
       const blobUrl = URL.createObjectURL(file);
       setLocalThumbnail({ file, url: blobUrl, type: 'image' });
       await updateThumbnail(file, 'image');
-    } catch (err) {
+    } catch (_err) {
       showError('Failed to process Unsplash image');
       setIsLoading(false);
+    }
+  }
+
+  // FORK: the editor is mounted with withUnpublishedActivities, and that variant of the
+  // course query uses a raw key, so invalidating only the canonical one leaves the preview
+  // showing the cover that was just replaced or removed.
+  const refreshCourse = async () => {
+    const cleanUuid = course.courseStructure.course_uuid.replace('course_', '')
+    await queryClient.invalidateQueries({ queryKey: queryKeys.courses.meta(cleanUuid) })
+    if (withUnpublishedActivities) {
+      await queryClient.invalidateQueries({ queryKey: ['course', cleanUuid, 'meta', 'withUnpublished'] })
+    }
+    await queryClient.invalidateQueries({ queryKey: queryKeys.courses.list(org.slug) })
+  }
+
+  // FORK: the provider ignores server data while the course has unsaved edits, so a
+  // refetch alone leaves the old cover on screen and the next Save writes it back over
+  // the one the server now holds. Put the server's own values into the local structure
+  // instead. Not pendingChanges: those would survive a later upload and hide it.
+  const applyThumbnailFromServer = (fields: Record<string, string | undefined>) => {
+    Object.entries(fields).forEach(([field, value]) => {
+      if (value === undefined) return
+      courseDispatch({ type: 'updateField', payload: { field, value } })
+    })
+    // Moving the type dropdown leaves thumbnail_type in pendingChanges, which any later
+    // edit merges back on top. Overwrite it with what the server now holds.
+    if (fields.thumbnail_type !== undefined && 'thumbnail_type' in (course.pendingChanges ?? {})) {
+      courseDispatch({
+        type: 'mergePendingChanges',
+        payload: { thumbnail_type: fields.thumbnail_type },
+      })
+    }
+    // updateField marks the course unsaved; the server already has this, so a page that
+    // was still clean when the request came back stays clean and keeps syncing. Read
+    // through the ref, so an edit made while the request was in flight is not dropped.
+    if (isSavedRef.current) {
+      courseDispatch({ type: 'setIsSaved' })
+    }
+  }
+
+  // FORK: removing a cover needs no upload, so an operator can take a wrong or sensitive
+  // image off a public listing even while object storage is read-only. The course keeps the
+  // other kind of cover if it has one, and falls back to the placeholder otherwise.
+  const removeThumbnail = async (type: 'image' | 'video') => {
+    setIsRemoving(true)
+    setIsLoading(true)
+    try {
+      const hasVideo = Boolean(course.courseStructure.thumbnail_video)
+      const payload: Record<string, string> =
+        type === 'image'
+          ? { thumbnail_image: '', thumbnail_type: hasVideo ? 'video' : 'image' }
+          : { thumbnail_video: '', thumbnail_type: 'image' }
+
+      await updateCourse(
+        course.courseStructure.course_uuid,
+        payload,
+        session.data?.tokens?.access_token
+      )
+
+      applyThumbnailFromServer(payload)
+
+      setLocalThumbnail(null)
+      await refreshCourse()
+      // The public course page reads its metadata server-side under the 'courses' tag,
+      // so without this it can serve the removed cover for up to the revalidate window.
+      await revalidateTags(['courses'], org.slug)
+      toast.success(t('dashboard.courses.general.thumbnail.removed'), {
+        duration: 3000,
+        position: 'top-center',
+      })
+    } catch (err: any) {
+      // updateCourse throws on a failed request rather than returning a flag, so the
+      // server's own message only reaches the operator from here.
+      showError(err?.message || t('dashboard.courses.general.thumbnail.remove_failed'))
+    } finally {
+      setIsLoading(false)
+      setIsRemoving(false)
     }
   }
 
@@ -146,23 +230,31 @@ function ThumbnailUpdate({ thumbnailType }: ThumbnailUpdateProps) {
         formData,
         session.data?.tokens?.access_token
       );
-      
-      // Invalidate course meta cache
-      const cleanUuid = course.courseStructure.course_uuid.replace('course_', '')
-      await queryClient.invalidateQueries({ queryKey: queryKeys.courses.meta(cleanUuid) })
-      await queryClient.invalidateQueries({ queryKey: queryKeys.courses.list(org.slug) })
-      await new Promise((r) => setTimeout(r, 1500));
 
       if (res.success === false) {
         showError(res.HTTPmessage);
-      } else {
-        setLocalThumbnail(null);
-        toast.success('Thumbnail updated successfully', {
-          duration: 3000,
-          position: 'top-center',
-        });
+        return;
       }
-    } catch (err) {
+
+      // FORK: the upload endpoint answers with the saved course, so the new filename can
+      // go straight into the local structure. Without this, an upload on a page with
+      // unsaved edits is overwritten by the next Save — and after a removal that Save
+      // put the empty value back over the cover just uploaded.
+      applyThumbnailFromServer({
+        thumbnail_image: res.data?.thumbnail_image,
+        thumbnail_video: res.data?.thumbnail_video,
+        thumbnail_type: res.data?.thumbnail_type,
+      })
+
+      await refreshCourse()
+      await new Promise((r) => setTimeout(r, 1500));
+
+      setLocalThumbnail(null);
+      toast.success('Thumbnail updated successfully', {
+        duration: 3000,
+        position: 'top-center',
+      });
+    } catch (_err) {
       showError('Failed to update thumbnail');
     } finally {
       setIsLoading(false);
@@ -246,7 +338,7 @@ function ThumbnailUpdate({ thumbnailType }: ThumbnailUpdateProps) {
         <div className="flex justify-center items-center mt-4">
           <div className="font-medium text-sm text-green-800 bg-green-50 rounded-full px-4 py-2 flex items-center">
             <ArrowBigUpDash size={16} className="mr-2 animate-bounce" />
-            Uploading...
+            {isRemoving ? t('dashboard.courses.general.thumbnail.removing') : 'Uploading...'}
           </div>
         </div>
       );
@@ -278,6 +370,16 @@ function ThumbnailUpdate({ thumbnailType }: ThumbnailUpdateProps) {
             <ImageIcon size={16} />
             {t('dashboard.courses.general.thumbnail.gallery')}
           </button>
+          {course.courseStructure.thumbnail_image && (
+            <button
+              type="button"
+              className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-red-700 bg-white border border-gray-200 rounded-lg hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-red-500"
+              onClick={() => removeThumbnail('image')}
+            >
+              <Trash2 size={16} />
+              {t('dashboard.courses.general.thumbnail.remove')}
+            </button>
+          )}
         </div>
       );
     }
@@ -299,6 +401,16 @@ function ThumbnailUpdate({ thumbnailType }: ThumbnailUpdateProps) {
           <Video size={16} />
           {t('dashboard.courses.general.thumbnail.upload_video')}
         </button>
+        {course.courseStructure.thumbnail_video && (
+          <button
+            type="button"
+            className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-red-700 bg-white border border-gray-200 rounded-lg hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-red-500"
+            onClick={() => removeThumbnail('video')}
+          >
+            <Trash2 size={16} />
+            {t('dashboard.courses.general.thumbnail.remove')}
+          </button>
+        )}
       </div>
     );
   };

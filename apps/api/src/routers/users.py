@@ -16,6 +16,7 @@ from src.services.security.rate_limiting import (
     check_invite_acceptance_rate_limit,
     check_signup_email_rate_limit,
 )
+from src.services.orgs.invites import get_invite_code
 from src.services.orgs.orgs import get_org_join_mechanism
 from src.services.auth.kuploy import instance_is_the_sign_in
 from src.security.auth import get_current_user, get_authenticated_user
@@ -253,16 +254,23 @@ async def api_create_user_with_orgid_and_invite(
     # so the frontend's generic error path renders it as-is.
     is_allowed, retry_after = check_invite_acceptance_rate_limit(request, org_id)
     if not is_allowed:
-        minutes = max(1, retry_after // 60)
-        raise HTTPException(
-            status_code=429,
-            detail=(
-                f"Too many invite-code attempts. "
-                f"Please try again in about {minutes} minute"
-                f"{'s' if minutes != 1 else ''}."
-            ),
-            headers={"Retry-After": str(retry_after)},
-        )
+        # FORK (kuploy): behind a proxy everyone can share one address, so a
+        # correct code still gets in; only a wrong one is refused here.
+        try:
+            await get_invite_code(request, org_id, invite_code, current_user, db_session)
+        except HTTPException as error:
+            if error.status_code != 404:
+                raise
+            minutes = max(1, retry_after // 60)
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    f"Too many invite-code attempts. "
+                    f"Please try again in about {minutes} minute"
+                    f"{'s' if minutes != 1 else ''}."
+                ),
+                headers={"Retry-After": str(retry_after)},
+            )
 
     # TODO: This is temporary, logic should be moved to service
     if (
