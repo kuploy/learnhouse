@@ -153,6 +153,31 @@ function ThumbnailUpdate({ thumbnailType }: ThumbnailUpdateProps) {
     await queryClient.invalidateQueries({ queryKey: queryKeys.courses.list(org.slug) })
   }
 
+  // FORK: the provider ignores server data while the course has unsaved edits, so a
+  // refetch alone leaves the old cover on screen and the next Save writes it back over
+  // the one the server now holds. Put the server's own values into the local structure
+  // instead. Not pendingChanges: those would survive a later upload and hide it.
+  const applyThumbnailFromServer = (fields: Record<string, string | undefined>) => {
+    Object.entries(fields).forEach(([field, value]) => {
+      if (value === undefined) return
+      courseDispatch({ type: 'updateField', payload: { field, value } })
+    })
+    // Moving the type dropdown leaves thumbnail_type in pendingChanges, which any later
+    // edit merges back on top. Overwrite it with what the server now holds.
+    if (fields.thumbnail_type !== undefined && 'thumbnail_type' in (course.pendingChanges ?? {})) {
+      courseDispatch({
+        type: 'mergePendingChanges',
+        payload: { thumbnail_type: fields.thumbnail_type },
+      })
+    }
+    // updateField marks the course unsaved; the server already has this, so a page that
+    // was still clean when the request came back stays clean and keeps syncing. Read
+    // through the ref, so an edit made while the request was in flight is not dropped.
+    if (isSavedRef.current) {
+      courseDispatch({ type: 'setIsSaved' })
+    }
+  }
+
   // FORK: removing a cover needs no upload, so an operator can take a wrong or sensitive
   // image off a public listing even while object storage is read-only. The course keeps the
   // other kind of cover if it has one, and falls back to the placeholder otherwise.
@@ -172,29 +197,7 @@ function ThumbnailUpdate({ thumbnailType }: ThumbnailUpdateProps) {
         session.data?.tokens?.access_token
       )
 
-      // Put the cleared fields into the local structure so it matches what the server
-      // now holds. The page is dirty as soon as any field is edited, and while it is
-      // dirty the provider ignores server data, so the refetch alone would leave the
-      // removed cover on screen and the next Save would write it straight back. Not
-      // pendingChanges: those would survive a later upload and hide it.
-      Object.entries(payload).forEach(([field, value]) => {
-        courseDispatch({ type: 'updateField', payload: { field, value } })
-      })
-      // Moving the type dropdown leaves thumbnail_type in pendingChanges, which any
-      // later edit merges back on top. Overwrite it with what the server now holds.
-      if ('thumbnail_type' in (course.pendingChanges ?? {})) {
-        courseDispatch({
-          type: 'mergePendingChanges',
-          payload: { thumbnail_type: payload.thumbnail_type },
-        })
-      }
-      // updateField marks the course unsaved; a removal is already saved, so a page
-      // that was still clean when the request came back stays clean and keeps syncing
-      // from the server. Read through the ref, so an edit made while the request was in
-      // flight is not silently dropped.
-      if (isSavedRef.current) {
-        courseDispatch({ type: 'setIsSaved' })
-      }
+      applyThumbnailFromServer(payload)
 
       setLocalThumbnail(null)
       await refreshCourse()
@@ -227,19 +230,30 @@ function ThumbnailUpdate({ thumbnailType }: ThumbnailUpdateProps) {
         formData,
         session.data?.tokens?.access_token
       );
-      
-      await refreshCourse()
-      await new Promise((r) => setTimeout(r, 1500));
 
       if (res.success === false) {
         showError(res.HTTPmessage);
-      } else {
-        setLocalThumbnail(null);
-        toast.success('Thumbnail updated successfully', {
-          duration: 3000,
-          position: 'top-center',
-        });
+        return;
       }
+
+      // FORK: the upload endpoint answers with the saved course, so the new filename can
+      // go straight into the local structure. Without this, an upload on a page with
+      // unsaved edits is overwritten by the next Save — and after a removal that Save
+      // put the empty value back over the cover just uploaded.
+      applyThumbnailFromServer({
+        thumbnail_image: res.data?.thumbnail_image,
+        thumbnail_video: res.data?.thumbnail_video,
+        thumbnail_type: res.data?.thumbnail_type,
+      })
+
+      await refreshCourse()
+      await new Promise((r) => setTimeout(r, 1500));
+
+      setLocalThumbnail(null);
+      toast.success('Thumbnail updated successfully', {
+        duration: 3000,
+        position: 'top-center',
+      });
     } catch (_err) {
       showError('Failed to update thumbnail');
     } finally {
