@@ -42,6 +42,10 @@ function ThumbnailUpdate({ thumbnailType }: ThumbnailUpdateProps) {
   const [showUnsplashPicker, setShowUnsplashPicker] = useState(false)
   const [activeTab, setActiveTab] = useState<TabType>('image')
   const withUnpublishedActivities = course ? course.withUnpublishedActivities : false
+  // Read at the moment the remove request comes back, so an edit typed while it was in
+  // flight is not treated as part of the removal.
+  const isSavedRef = useRef(course.isSaved)
+  isSavedRef.current = course.isSaved
 
   // Set initial active tab based on thumbnailType
   useEffect(() => {
@@ -162,30 +166,33 @@ function ThumbnailUpdate({ thumbnailType }: ThumbnailUpdateProps) {
           ? { thumbnail_image: '', thumbnail_type: hasVideo ? 'video' : 'image' }
           : { thumbnail_video: '', thumbnail_type: 'image' }
 
-      // The page is dirty as soon as any field is edited, and while it is dirty the
-      // provider ignores server data, so a refetch alone would leave the removed cover
-      // on screen and the next Save would write it straight back.
-      const wasSaved = course.isSaved
-
-      const res = await updateCourse(
+      await updateCourse(
         course.courseStructure.course_uuid,
         payload,
         session.data?.tokens?.access_token
       )
 
-      if (res.success === false) {
-        showError(res.HTTPmessage)
-        return
-      }
-
       // Put the cleared fields into the local structure so it matches what the server
-      // now holds. Not pendingChanges: those would survive a later upload and hide it.
+      // now holds. The page is dirty as soon as any field is edited, and while it is
+      // dirty the provider ignores server data, so the refetch alone would leave the
+      // removed cover on screen and the next Save would write it straight back. Not
+      // pendingChanges: those would survive a later upload and hide it.
       Object.entries(payload).forEach(([field, value]) => {
         courseDispatch({ type: 'updateField', payload: { field, value } })
       })
+      // Moving the type dropdown leaves thumbnail_type in pendingChanges, which any
+      // later edit merges back on top. Overwrite it with what the server now holds.
+      if ('thumbnail_type' in (course.pendingChanges ?? {})) {
+        courseDispatch({
+          type: 'mergePendingChanges',
+          payload: { thumbnail_type: payload.thumbnail_type },
+        })
+      }
       // updateField marks the course unsaved; a removal is already saved, so a page
-      // that was clean before stays clean and keeps syncing from the server.
-      if (wasSaved) {
+      // that was still clean when the request came back stays clean and keeps syncing
+      // from the server. Read through the ref, so an edit made while the request was in
+      // flight is not silently dropped.
+      if (isSavedRef.current) {
         courseDispatch({ type: 'setIsSaved' })
       }
 
@@ -198,8 +205,10 @@ function ThumbnailUpdate({ thumbnailType }: ThumbnailUpdateProps) {
         duration: 3000,
         position: 'top-center',
       })
-    } catch (_err) {
-      showError(t('dashboard.courses.general.thumbnail.remove_failed'))
+    } catch (err: any) {
+      // updateCourse throws on a failed request rather than returning a flag, so the
+      // server's own message only reaches the operator from here.
+      showError(err?.message || t('dashboard.courses.general.thumbnail.remove_failed'))
     } finally {
       setIsLoading(false)
       setIsRemoving(false)
