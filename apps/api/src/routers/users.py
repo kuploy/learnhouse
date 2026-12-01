@@ -15,6 +15,7 @@ from src.services.security.rate_limiting import (
     check_password_reset_rate_limit,
     check_invite_acceptance_rate_limit,
     check_signup_email_rate_limit,
+    raise_signup_throttled,
 )
 from src.services.orgs.invites import get_invite_code
 from src.services.orgs.orgs import get_org_join_mechanism
@@ -252,25 +253,31 @@ async def api_create_user_with_orgid_and_invite(
     """
     # Throttle invite-code guessing per IP+org. ``detail`` is a plain string
     # so the frontend's generic error path renders it as-is.
-    is_allowed, retry_after = check_invite_acceptance_rate_limit(request, org_id)
+    is_allowed, _retry_after = check_invite_acceptance_rate_limit(request, org_id)
     if not is_allowed:
         # FORK (kuploy): behind a proxy everyone can share one address, so a
-        # correct code still gets in; only a wrong one is refused here.
+        # correct code still gets in; only a wrong one is refused here. That
+        # exemption stays — refusing a correct code re-creates the lockout
+        # kuploy-learnhouse#45 was about.
+        #
+        # The refusal is `raise_signup_throttled` and not a message of its own
+        # (kuploy-cloud#1476). A wrong code is refused here while a correct one
+        # can be refused further in, by a sign-up cap. When the two said
+        # different things, 429 told a signed-out caller which code was real,
+        # and the throttle being spent already meant each further guess was
+        # free.
+        #
+        # `_retry_after` is read and thrown away, and that is the point. This
+        # throttle's window is 15 minutes while the deeper caps run on an hour,
+        # so echoing the real figure let the CLOCK answer the question the words
+        # no longer did: anything above 900 could only be the deeper cap. The
+        # refusal carries a constant instead (review of PR 79, finding 1).
         try:
             await get_invite_code(request, org_id, invite_code, current_user, db_session)
         except HTTPException as error:
             if error.status_code != 404:
                 raise
-            minutes = max(1, retry_after // 60)
-            raise HTTPException(
-                status_code=429,
-                detail=(
-                    f"Too many invite-code attempts. "
-                    f"Please try again in about {minutes} minute"
-                    f"{'s' if minutes != 1 else ''}."
-                ),
-                headers={"Retry-After": str(retry_after)},
-            )
+            raise_signup_throttled()
 
     # TODO: This is temporary, logic should be moved to service
     if (

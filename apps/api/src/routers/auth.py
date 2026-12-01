@@ -579,7 +579,17 @@ async def third_party_login(
     if body.provider == "google":
 
         user = await signWithGoogle(
-            request, body.access_token, body.email, org_id, current_user, db_session
+            request,
+            body.access_token,
+            body.email,
+            org_id,
+            current_user,
+            db_session,
+            # FORK (kuploy-cloud#1508): the same argument the Kuploy branch
+            # below takes, for the same reason -- the sign-up cap needs the org
+            # the browser asked for, which `org_id` no longer holds once the
+            # invite gate above has cleared it.
+            requested_org_id=requested_org_id,
         )
     # FORK (kuploy-cloud#1443): the Kuploy instance that runs this Academy.
     # `body.email` is not passed at all — the id_token's own verified `email`

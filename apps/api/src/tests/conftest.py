@@ -145,9 +145,47 @@ USER_RIGHTS = Rights(
 # ---------------------------------------------------------------------------
 
 @pytest.fixture(autouse=True)
-def _signup_total_open():
-    """FORK (kuploy): no Redis here, so the instance's sign-up total is left open."""
-    with patch("src.services.users.users.enforce_signup_total_rate_limit"):
+def _signup_limits_open():
+    """FORK (kuploy-cloud#1476): no Redis here, so both sign-up caps are left open.
+
+    BOTH, because a sign-up into an organization now takes the per-org cap
+    before the instance total (services/users/users.py). Patching only the
+    total would leave the per-org call reaching for Redis in every test that
+    creates a user, and the failure is a 500 from the connection rather than
+    anything the test is about. A test that wants to see a cap refuse patches
+    the one it cares about itself -- these patches are open doors, not asserts.
+
+    SIX DOORS, not two. The uninvited SSO sign-up is capped in
+    `services/auth/kuploy.py` and in `services/auth/utils.py`, not in
+    `create_user`, because neither path reaches `create_user` at all -- so
+    patching the service module alone left every Kuploy sign-in test, and then
+    every Google sign-in test, reaching for Redis.
+
+    The door is per MODULE and not per function: a `patch` of the name in
+    `users.py` leaves the name `utils.py` imported untouched, which is the
+    whole reason this list grew twice (kuploy-cloud#1476, then #1508).
+
+    The invite-code LOOKUP route is here for the same reason and is returned a
+    real tuple rather than a bare mock: the route unpacks it
+    (`is_allowed, retry_after = ...`), and a MagicMock iterates empty, so a
+    plain patch would fail every orgs-router test with a ValueError instead.
+    """
+    with patch(
+        "src.services.users.users.enforce_signup_total_rate_limit"
+    ), patch(
+        "src.services.users.users.enforce_signup_org_rate_limit"
+    ), patch(
+        "src.services.auth.kuploy.enforce_signup_org_rate_limit"
+    ), patch(
+        "src.services.auth.kuploy.enforce_signup_total_rate_limit"
+    ), patch(
+        "src.services.auth.utils.enforce_signup_org_rate_limit"
+    ), patch(
+        "src.services.auth.utils.enforce_signup_total_rate_limit"
+    ), patch(
+        "src.routers.orgs.orgs.check_invite_lookup_rate_limit",
+        return_value=(True, 0),
+    ):
         yield
 
 

@@ -7,6 +7,10 @@ from src.services.orgs.invites import (
     get_invite_code,
     get_invite_codes,
 )
+from src.services.security.rate_limiting import (
+    check_invite_lookup_rate_limit,
+    raise_signup_throttled,
+)
 from src.services.orgs.join import JoinOrg, join_org
 from src.services.orgs.users import (
     export_organization_users_csv,
@@ -982,6 +986,17 @@ async def api_get_invite_code(
     """
     Get invite code
     """
+    # FORK (kuploy-cloud#1476): this route answers a signed-out caller whether a
+    # code is real — 200 or 404 — because `rbac_check` returns True for every
+    # "read", so the 403 this route documents cannot fire. Do not lean on that
+    # 403 and do not change it here; the ceiling below is what bounds guessing.
+    #
+    # The refusal is the shared one, so a throttled lookup says nothing about
+    # the code either.
+    is_allowed, _retry_after = check_invite_lookup_rate_limit(request, org_id)
+    if not is_allowed:
+        raise_signup_throttled()
+
     return await get_invite_code(request, org_id, invite_code, current_user, db_session)
 
 
