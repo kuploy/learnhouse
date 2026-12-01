@@ -327,9 +327,19 @@ async def _resolve_signup_org_id(
     Which organization a fresh SSO account belongs to.
 
     Pulled out of `join_open_org` (kuploy-cloud#1476) so the sign-up cap and
-    the join agree on the answer. The cap has to be charged before the account
-    exists and the join happens after it, so the two cannot share one lookup —
-    they share this function instead, and a change to the rule moves both.
+    the join agree on WHICH ORG ID, and on nothing more than that. The cap has
+    to be charged before the account exists and the join happens after it, so
+    the two cannot share one lookup — they share this function instead, and a
+    change to the rule moves both.
+
+    It does NOT say a join will happen (review of PR 79 at `9d62733b1`).
+    `join_open_org` returns after this call when the org has no config row and
+    when its `signup_mode` is not "open", so a stranger reaching an
+    invite-only tenant is counted against that tenant's hour and then joins
+    nothing. The bucket it fills gates only arrivals that were never going to
+    join, which is why this is written down rather than fixed here: refusing
+    them earlier needs the join's own gates read before the account exists,
+    and that is a wider change than #1476.
 
     A single-tenancy instance has one org and picks it the way /instance/info
     does, because the id the browser sends rides on a cookie that can fail to
