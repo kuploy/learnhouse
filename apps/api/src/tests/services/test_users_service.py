@@ -1517,3 +1517,177 @@ class TestSignupCapOrderAndExemption:
 
         org_cap.assert_not_called()
         total.assert_called_once_with()
+
+    @pytest.mark.asyncio
+    async def test_the_cap_is_charged_against_the_org_the_join_resolves(
+        self, mock_request, db, org, monkeypatch
+    ):
+        """FORK (kuploy-cloud#1476): a surviving mutant found this missing.
+
+        Replacing `_resolve_signup_org_id(...)` with a bare `requested_org_id`
+        left every other test green. On a single-tenancy instance those two are
+        NOT the same: the browser's org id rides on a cookie that can fail to
+        arrive, and `join_open_org` ignores it and takes the default org. So the
+        cap would have been charged against one organization while the account
+        landed in another -- and the lifting of that helper out of
+        `join_open_org` exists precisely so the two cannot drift.
+
+        The requested id here is deliberately an organization that does not
+        exist, so passing it through unresolved cannot accidentally agree.
+        """
+        monkeypatch.setenv("LEARNHOUSE_KUPLOY_CLIENT_ID", "academy-sso")
+        monkeypatch.setenv("LEARNHOUSE_KUPLOY_CLIENT_SECRET", "s" * 32)
+        id_token = jwt.encode(
+            {
+                "sub": "user-cookieless",
+                "aud": "academy-sso",
+                "iat": int(time.time()),
+                "exp": int(time.time()) + 300,
+                "email": "cookieless@test.com",
+                "email_verified": True,
+            },
+            "s" * 32,
+            algorithm="HS256",
+        )
+        stale_org_id = org.id + 4242
+
+        # A SECOND organization, because one row cannot tell "oldest" from
+        # "newest": with a single org in the database, reversing the ordering
+        # inside the resolver changes nothing and the mutation survives for a
+        # reason that has nothing to do with the code. Neither slug is
+        # "default", so the ordering branch is the one under test.
+        from src.db.organizations import Organization as _Organization
+
+        db.add(
+            _Organization(
+                id=org.id + 1,
+                name="Later Org",
+                slug="later-org",
+                email="later@org.com",
+                org_uuid="org_later",
+                creation_date=str(datetime.now()),
+                update_date=str(datetime.now()),
+            )
+        )
+        await db.commit()
+
+        single = Mock()
+        single.hosting_config.tenancy = "single"
+        with patch(
+            "src.services.auth.kuploy.get_learnhouse_config", return_value=single
+        ), patch(
+            "src.services.auth.kuploy.enforce_signup_org_rate_limit"
+        ) as org_cap, patch(
+            "src.services.auth.kuploy.create_user_without_org",
+            new_callable=AsyncMock,
+            return_value=SimpleNamespace(id=3, email="cookieless@test.com"),
+        ), patch(
+            "src.services.auth.kuploy.join_open_org", new_callable=AsyncMock
+        ):
+            await signWithKuploy(
+                mock_request,
+                id_token,
+                None,
+                AnonymousUser(),
+                db,
+                requested_org_id=stale_org_id,
+            )
+
+        org_cap.assert_called_once_with(org.id)
+
+    @pytest.mark.asyncio
+    async def test_the_join_resolves_the_org_the_same_way_the_cap_does(
+        self, mock_request, db, org, monkeypatch
+    ):
+        """FORK (kuploy-cloud#1476): the other half of the shared resolver.
+
+        A second surviving mutant: making `join_open_org` use the raw
+        `requested_org_id` left everything green, so only the cap's side of
+        `_resolve_signup_org_id` was measured. The extraction's whole claim is
+        that the two agree, and a claim with one half unpinned is a claim that
+        can quietly stop being true.
+
+        This is behaviour that predates #1476 -- it was inline in
+        `join_open_org` before the lift -- so this test does not change it, it
+        only holds it still.
+        """
+        monkeypatch.setenv("LEARNHOUSE_KUPLOY_CLIENT_ID", "academy-sso")
+        monkeypatch.setenv("LEARNHOUSE_KUPLOY_CLIENT_SECRET", "s" * 32)
+        single = Mock()
+        single.hosting_config.tenancy = "single"
+
+        from src.db.organization_config import OrganizationConfig
+        from src.services.auth.kuploy import _resolve_signup_org_id, join_open_org
+
+        # The `org` fixture creates no config row, and `join_open_org` returns
+        # early without one -- which is how the first version of this test
+        # passed its own resolution check while never reaching the join at all.
+        # An empty config is open by default, which is the case being pinned.
+        db.add(OrganizationConfig(org_id=org.id, config={}))
+        await db.commit()
+
+        with patch(
+            "src.services.auth.kuploy.get_learnhouse_config", return_value=single
+        ):
+            resolved = await _resolve_signup_org_id(org.id + 4242, db)
+            with patch(
+                "src.services.auth.kuploy.check_limits_with_usage",
+                new_callable=AsyncMock,
+            ), patch(
+                "src.services.auth.kuploy.increase_feature_usage",
+                new_callable=AsyncMock,
+            ):
+                await join_open_org(99321, org.id + 4242, db)
+
+        # The cap charges `resolved`; the join must land in the same place, not
+        # in the organization the browser named.
+        assert resolved == org.id
+        landed = (
+            await db.exec(
+                select(UserOrganization).where(UserOrganization.user_id == 99321)
+            )
+        ).first()
+        assert landed is not None, "the join did not happen at all"
+        assert landed.org_id == resolved
+
+    @pytest.mark.asyncio
+    async def test_a_default_slug_wins_over_the_oldest_org(
+        self, mock_request, db, org, monkeypatch
+    ):
+        """FORK (kuploy-cloud#1476): the helper's docstring, measured.
+
+        `_resolve_signup_org_id` says it picks the org with slug "default" and
+        falls back to the oldest. A third surviving mutant showed the first
+        half was never exercised: no fixture org carries that slug, so breaking
+        the lookup changed nothing. The cap is charged against whatever this
+        returns, so an unpinned branch here is an unpinned answer to "which
+        organization is this sign-up counted against".
+
+        The "default" org is deliberately the NEWER row, so the preference has
+        to beat the fallback rather than agree with it by accident.
+        """
+        from src.db.organizations import Organization as _Organization
+        from src.services.auth.kuploy import _resolve_signup_org_id
+
+        db.add(
+            _Organization(
+                id=org.id + 7,
+                name="Default Org",
+                slug="default",
+                email="default@org.com",
+                org_uuid="org_default",
+                creation_date=str(datetime.now()),
+                update_date=str(datetime.now()),
+            )
+        )
+        await db.commit()
+
+        single = Mock()
+        single.hosting_config.tenancy = "single"
+        with patch(
+            "src.services.auth.kuploy.get_learnhouse_config", return_value=single
+        ):
+            resolved = await _resolve_signup_org_id(None, db)
+
+        assert resolved == org.id + 7, "the 'default' slug must win"
+        assert resolved != org.id, "the oldest org is the fallback, not the choice"
