@@ -248,6 +248,19 @@ async def signWithKuploy(
         # to land in rather than the id the browser happened to send. Where no
         # org resolves there is nothing to count against, so the instance
         # total stands in: a bound rather than a hole.
+        #
+        # IT FAILS CLOSED, AND THAT IS A CHOICE (review of PR 79 at
+        # `89281a538`, finding 1). `check_rate_limit` does not catch its own
+        # Redis errors, so an outage raises out of here and the sign-up gets a
+        # 500 rather than a refusal — while two steps earlier the same request
+        # catches exactly that and degrades to "no invite found"
+        # (`routers/auth.py:553`). One request therefore fails open on the
+        # invite gate and hard on the cap. Closed is the right side for a cap:
+        # an outage that let every arrival through is the flood #1476 is
+        # about, and on these Academies SSO is the only way in. What is wrong
+        # is the SHAPE, a bare `ConnectionError` surfacing as a 500 instead of
+        # a 503 with `Retry-After`, and that is true of every caller of
+        # `check_rate_limit`, not this one — kuploy-cloud#1509.
         signup_org_id = await _resolve_signup_org_id(requested_org_id, db_session)
         if signup_org_id is not None:
             enforce_signup_org_rate_limit(signup_org_id)
