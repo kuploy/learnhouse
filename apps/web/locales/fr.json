@@ -1483,6 +1483,10 @@
           "upload_image": "Télécharger une image",
           "upload_video": "Télécharger une vidéo",
           "gallery": "Galerie",
+          "remove": "Retirer",
+          "removing": "Suppression...",
+          "removed": "Couverture retirée",
+          "remove_failed": "Échec du retrait de la couverture",
           "tabs": {
             "image": "Image",
             "video": "Vidéo"
