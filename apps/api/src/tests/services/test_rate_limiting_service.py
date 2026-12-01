@@ -566,23 +566,27 @@ def test_every_signup_throttle_raises_the_same_refusal(monkeypatch):
     one = refusals[0]
     assert one.status_code == 429
     assert one.headers["Retry-After"] == str(SIGNUP_THROTTLE_RETRY_AFTER)
-    # Says when to come back, and nothing about a code.
+    # Says nothing about a code, and nothing about a clock.
     assert "code" not in one.detail.lower()
-    assert "15 minute" in one.detail
 
 
-def test_the_refusal_never_says_less_than_a_minute(monkeypatch):
-    """A sub-minute figure still reads as "about 1 minute", not "about 0".
+def test_the_refusal_sentence_carries_no_figure(monkeypatch):
+    """The words must not promise a time (review of PR 79 at 69f16183d).
 
-    The guard is unreachable at today's 900, so the constant is moved rather
-    than an argument passed -- there is no argument any more. Left in place
-    because the next person to shorten the constant should not have to find
-    this.
+    A constant cannot be true for both windows. A tenant refused by the
+    hour-long cap at minute 1 used to be told "about 15 minute(s)" and was
+    still refused at 15. So the sentence says nothing about when, and
+    `Retry-After` carries the shortest window as a floor.
+
+    Asserted as "no digits at all", and under a moved constant, because the
+    failure this guards against is someone reading the number back out of
+    `SIGNUP_THROTTLE_RETRY_AFTER` into the sentence -- which is exactly how the
+    clock leaked the first time.
     """
-    monkeypatch.setattr(rate_limiting, "SIGNUP_THROTTLE_RETRY_AFTER", 30)
+    monkeypatch.setattr(rate_limiting, "SIGNUP_THROTTLE_RETRY_AFTER", 2400)
     refusal = _refusal(lambda: raise_signup_throttled())
-    assert "1 minute" in refusal.detail
-    assert "0 minute" not in refusal.detail
+    assert not any(ch.isdigit() for ch in refusal.detail), refusal.detail
+    assert refusal.headers["Retry-After"] == "2400"
 
 
 def test_the_reported_figure_is_the_shortest_window_in_play():

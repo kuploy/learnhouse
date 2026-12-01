@@ -255,10 +255,15 @@ def raise_signup_throttled() -> None:
     which costs them a retry and nothing else. A class waiting out somebody
     else's hour is the worse of the two.
     """
-    minutes = max(1, SIGNUP_THROTTLE_RETRY_AFTER // 60)
+    # NO FIGURE IN THE SENTENCE (review of PR 79 at 69f16183d). Once the
+    # number is a constant it cannot be true for both windows: a tenant refused
+    # by the hour-long cap at minute 1 would be told 15 minutes and refused
+    # again at 15. So the words promise nothing and `Retry-After` carries the
+    # shortest window, which is a floor the caller can rely on rather than an
+    # estimate that is wrong three times in four.
     raise HTTPException(
         status_code=429,
-        detail=f"Too many sign-up attempts. Please try again in about {minutes} minute(s).",
+        detail="Too many sign-up attempts. Please try again later.",
         headers={"Retry-After": str(SIGNUP_THROTTLE_RETRY_AFTER)},
     )
 

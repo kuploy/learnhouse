@@ -155,6 +155,11 @@ def _signup_limits_open():
     anything the test is about. A test that wants to see a cap refuse patches
     the one it cares about itself -- these patches are open doors, not asserts.
 
+    FOUR DOORS, not two. The uninvited SSO sign-up is capped in
+    `services/auth/kuploy.py`, not in `create_user`, because that path never
+    reaches `create_user` at all -- so patching the service module alone left
+    every Kuploy sign-in test reaching for Redis.
+
     The invite-code LOOKUP route is here for the same reason and is returned a
     real tuple rather than a bare mock: the route unpacks it
     (`is_allowed, retry_after = ...`), and a MagicMock iterates empty, so a
@@ -164,6 +169,10 @@ def _signup_limits_open():
         "src.services.users.users.enforce_signup_total_rate_limit"
     ), patch(
         "src.services.users.users.enforce_signup_org_rate_limit"
+    ), patch(
+        "src.services.auth.kuploy.enforce_signup_org_rate_limit"
+    ), patch(
+        "src.services.auth.kuploy.enforce_signup_total_rate_limit"
     ), patch(
         "src.routers.orgs.orgs.check_invite_lookup_rate_limit",
         return_value=(True, 0),

@@ -152,7 +152,7 @@ async def create_user(
     # about to create an account and send an email uses up a limit.
     if invite_code:
         enforce_invite_signup_rate_limit(org_id, invite_code)
-    else:
+    elif not is_oauth:
         # FORK (kuploy-cloud#1476): this organization first, then the instance.
         # They bound different things and neither replaces the other — per-org
         # stops strangers in one organization spending another's allowance,
@@ -162,26 +162,23 @@ async def create_user(
         # strangers minting accounts, not to fail a tenant's own intake at
         # learner 31.
         #
-        # WHY AN SSO SIGN-UP IS COUNTED TOO, where it used to be exempt
-        # (review of PR 79, finding 1). On an Academy wired to a Kuploy
-        # instance as its sign-in, `_refuse_password_signup()` 403s the
-        # password route (`routers/users.py:181`), so the only way in is SSO,
-        # which arrives here with `is_oauth=True`. Exempting it put the cap
-        # exactly where it could never fire on the deployments #1476 was
-        # reported from — and :213 below still sends the welcome email on that
-        # path, which is the pain itself. Holding a Kuploy account is a real
-        # bound, but it is the instance's bound and nothing here measures it.
+        # WHY `is_oauth` IS EXEMPT HERE, and why round 2 was wrong to count it
+        # (review of PR 79 at 69f16183d). An SSO sign-up only reaches THIS
+        # function with an org id when the router found a pending invite for
+        # that address: `routers/auth.py:574` sets `org_id = None` otherwise,
+        # and `services/auth/kuploy.py:217` branches on exactly that. So an
+        # `is_oauth` arrival here IS an invited learner, carrying no
+        # `invite_code` of its own, and counting it refused a school's cohort
+        # at 31 in an hour — the kuploy-learnhouse#45 lockout this exemption
+        # exists to avoid.
         #
-        # An SSO cohort larger than the cap is refused for the rest of the
-        # hour. That is the same cost the password route already accepts and
-        # the same knob answers it: raise LEARNHOUSE_SIGNUP_ORG_HOURLY_CAP
-        # before a term starts.
+        # The UNINVITED SSO sign-up, which is the one open intake on such an
+        # Academy, never comes here at all: it goes to
+        # `create_user_without_org`, and it is capped in `signWithKuploy`
+        # before the account exists, because the welcome email at :398 is the
+        # pain itself.
         enforce_signup_org_rate_limit(org_id)
-        if not is_oauth:
-            # The instance total's OAuth exemption predates #1476 (learnhouse
-            # #70) and is left as it was: widening it bounds every Academy on
-            # the instance at once, which is not this issue's question.
-            enforce_signup_total_rate_limit()
+        enforce_signup_total_rate_limit()
 
     # Add user to database
     db_session.add(user)

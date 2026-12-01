@@ -8,6 +8,7 @@ from io import BytesIO
 from unittest.mock import AsyncMock, Mock, patch
 
 import jwt
+from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException, UploadFile
 from sqlmodel import select
@@ -1372,20 +1373,20 @@ class TestSignupCapOrderAndExemption:
         total.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_an_sso_signup_is_counted_against_the_org_cap(
+    async def test_an_invited_learner_arriving_by_sso_is_exempt_too(
         self, mock_request, db, admin_user, org
     ):
-        """FORK (kuploy-cloud#1476): the cap must reach the route that is open.
+        """FORK (kuploy-cloud#1476): round 2 got this backwards.
 
-        On an Academy wired to a Kuploy instance as its sign-in,
-        `_refuse_password_signup()` 403s `POST /users/{org_id}`
-        (`src/routers/users.py:181`), so SSO is the only way in and it arrives
-        here with `is_oauth=True`. While that was exempt, the per-org cap could
-        not fire on the deployments #1476 was reported from, and :213's
-        else-branch still sent the welcome email on that path.
+        An SSO sign-up only reaches `create_user` WITH an org id when the
+        router found a pending invite for that address — `routers/auth.py:574`
+        sets `org_id = None` otherwise, and `services/auth/kuploy.py:217`
+        branches on exactly that. So this shape is an invited learner, and it
+        carries no `invite_code` of its own to be counted by the per-code cap.
 
-        This is the test that fails if the exemption is put back: flipping the
-        `else` to `elif not is_oauth` leaves `org_cap` uncalled.
+        Round 2 counted it, which refused a school's invited cohort at 31 in an
+        hour: the kuploy-learnhouse#45 lockout the exemption exists to avoid.
+        This test fails if that is done again.
         """
         with patch(
             "src.services.users.users.rbac_check", new_callable=AsyncMock
@@ -1400,13 +1401,119 @@ class TestSignupCapOrderAndExemption:
                 mock_request,
                 db,
                 admin_user,
-                _user_create("viasso", "viasso@test.com"),
+                _user_create("invitedsso", "invitedsso@test.com"),
                 org.id,
                 is_oauth=True,
             )
 
-        org_cap.assert_called_once_with(org.id)
-        # The instance total's OAuth exemption predates #1476 (learnhouse#70)
-        # and is left as it was, so this half is pinned as unchanged rather
-        # than left to be read off the source.
+        org_cap.assert_not_called()
         total.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_an_uninvited_sso_signup_is_capped_before_the_account_exists(
+        self, mock_request, db, org, monkeypatch
+    ):
+        """FORK (kuploy-cloud#1476): the pin sits where the ROUTE decides.
+
+        Asking `create_user` with an org id and `is_oauth=True` cannot see this
+        — that shape only happens when a pending invite was found. An UNINVITED
+        SSO sign-up arrives with `org_id = None` and goes to
+        `create_user_without_org`, which has no per-org call at all, so the one
+        open intake on an Academy took no cap until this landed.
+
+        Driven through `signWithKuploy`, because a mutation cannot measure a
+        call that is absent: the only thing that proves the cap is on this path
+        is walking the path.
+
+        The order is asserted, not just the call. The welcome email goes out
+        inside `create_user_without_org`, so a cap charged afterwards has
+        already let the thing it bounds happen.
+        """
+        monkeypatch.setenv("LEARNHOUSE_KUPLOY_CLIENT_ID", "academy-sso")
+        monkeypatch.setenv("LEARNHOUSE_KUPLOY_CLIENT_SECRET", "s" * 32)
+        id_token = jwt.encode(
+            {
+                "sub": "user-uninvited",
+                "aud": "academy-sso",
+                "iat": int(time.time()),
+                "exp": int(time.time()) + 300,
+                "email": "stranger@test.com",
+                "email_verified": True,
+            },
+            "s" * 32,
+            algorithm="HS256",
+        )
+
+        order = Mock()
+        with patch(
+            "src.services.auth.kuploy.enforce_signup_org_rate_limit"
+        ) as org_cap, patch(
+            "src.services.auth.kuploy.enforce_signup_total_rate_limit"
+        ) as total, patch(
+            "src.services.auth.kuploy.create_user_without_org",
+            new_callable=AsyncMock,
+            return_value=SimpleNamespace(id=1, email="stranger@test.com"),
+        ) as created, patch(
+            "src.services.auth.kuploy.join_open_org", new_callable=AsyncMock
+        ):
+            order.attach_mock(org_cap, "cap")
+            order.attach_mock(created, "created")
+            await signWithKuploy(
+                mock_request,
+                id_token,
+                None,
+                AnonymousUser(),
+                db,
+                requested_org_id=org.id,
+            )
+
+        org_cap.assert_called_once_with(org.id)
+        total.assert_not_called()
+        assert [name for name, _, _ in order.mock_calls] == ["cap", "created"]
+
+    @pytest.mark.asyncio
+    async def test_an_uninvited_sso_signup_with_no_org_takes_the_instance_total(
+        self, mock_request, db, monkeypatch
+    ):
+        """FORK (kuploy-cloud#1476): a bound rather than a hole.
+
+        Where no organization resolves there is nothing to charge a per-org cap
+        against, so the instance total stands in. Without this the uncapped
+        case comes back by the side door.
+        """
+        monkeypatch.setenv("LEARNHOUSE_KUPLOY_CLIENT_ID", "academy-sso")
+        monkeypatch.setenv("LEARNHOUSE_KUPLOY_CLIENT_SECRET", "s" * 32)
+        id_token = jwt.encode(
+            {
+                "sub": "user-noorg",
+                "aud": "academy-sso",
+                "iat": int(time.time()),
+                "exp": int(time.time()) + 300,
+                "email": "noorg@test.com",
+                "email_verified": True,
+            },
+            "s" * 32,
+            algorithm="HS256",
+        )
+
+        with patch(
+            "src.services.auth.kuploy.enforce_signup_org_rate_limit"
+        ) as org_cap, patch(
+            "src.services.auth.kuploy.enforce_signup_total_rate_limit"
+        ) as total, patch(
+            "src.services.auth.kuploy._resolve_signup_org_id",
+            new_callable=AsyncMock,
+            return_value=None,
+        ), patch(
+            "src.services.auth.kuploy.create_user_without_org",
+            new_callable=AsyncMock,
+            return_value=SimpleNamespace(id=2, email="noorg@test.com"),
+        ), patch(
+            "src.services.auth.kuploy.join_open_org", new_callable=AsyncMock
+        ):
+            await signWithKuploy(
+                mock_request, id_token, None, AnonymousUser(), db
+            )
+
+        org_cap.assert_not_called()
+        total.assert_called_once_with()
