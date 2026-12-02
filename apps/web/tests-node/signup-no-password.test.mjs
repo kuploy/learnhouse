@@ -302,7 +302,10 @@ const loadCard = (calls = []) =>
       usePathname: () => '/signup',
       useSearchParams: () => new URLSearchParams({ inviteCode: 'ABC123' }),
     },
-    'next/link': ({ children }) => children,
+    // A real <a>, not a passthrough. `({ children }) => children` makes a
+    // `Link` vanish into its children, and the one-door row counts elements --
+    // so a second door written as `<Link>` would not be counted at all.
+    'next/link': ({ children, ...rest }) => React.createElement('a', rest, children),
     '@components/Contexts/LHSessionContext': { useLHSession: () => ({ status: 'unauthenticated' }) },
     '@components/Contexts/OrgContext': { useOrg: () => null },
     '@components/Contexts/AuthContext': {
