@@ -214,6 +214,12 @@ async def refresh(
     ``get_current_user`` — a refresh must not outlive either. Rotates the
     refresh cookie on every call; the old token's ``jti`` is marked consumed
     in Redis, and replay is treated as theft (all sessions revoked).
+
+    FORK (kuploy-learnhouse#58): a THIRD thing it must not outlive — the
+    org's Academy-password switch. Unlike the other two, that one is a
+    deliberate act by an operator, so it is the one whose effect someone
+    watches for. A password session stops renewing here; an instance-SSO or
+    magic-link session does not, which is why the token carries ``amr``.
     """
     # Rate limit refresh endpoint to prevent brute force attacks
     is_allowed, retry_after = check_refresh_rate_limit(request)
