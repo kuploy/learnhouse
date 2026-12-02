@@ -95,7 +95,7 @@ def get_client_ip(request: Request) -> str:
 LIMITER_STORE_DOWN_RETRY_AFTER = 60
 
 
-def _raise_limiter_store_down(key: str, error: RedisError) -> NoReturn:
+def _raise_limiter_store_down(key: str, error: Exception) -> NoReturn:
     """
     FORK (kuploy-cloud#1509): the refusal when the limiter's store is down.
 
@@ -178,7 +178,19 @@ def check_rate_limit(
             r.setex(rate_limit_key, window_seconds, 1)
             return True, 1, window_seconds
 
-        current_count = int(current_count)
+        try:
+            current_count = int(current_count)
+        except (ValueError, TypeError) as parse_error:
+            # FORK (kuploy-cloud#1509): the store answered, with something that
+            # is not a count. The limiter cannot count either way, so it is the
+            # same refusal and not a 500 — `WRONGTYPE` already lands here via
+            # `RedisError`, and a key holding `b"not-a-number"` is the other
+            # half of the same poisoning. The `try` is TIGHT around the parse
+            # on purpose: a `ValueError` from anywhere else on this path is a
+            # bug in this process and still propagates, per
+            # `test_a_failure_that_is_not_the_store_is_left_alone`.
+            # Raised by reviewer A on PR 86.
+            _raise_limiter_store_down(key, parse_error)
 
         if current_count >= max_attempts:
             # Rate limit exceeded

@@ -720,10 +720,68 @@ class TestALimiterOutageRefusesInAShapeTheCallerCanRead:
 
         assert exc_info.value.status_code == 503
 
+    @pytest.mark.parametrize("stored", [b"not-a-number", b"", b"1.5", b"nan "])
+    def test_a_counter_holding_something_that_is_not_a_count_refuses_too(self, stored):
+        """A key the limiter cannot read is the same inability as a key it
+        cannot reach. `WRONGTYPE` already refuses, via `RedisError`; a key
+        holding `b"not-a-number"` is the other half of the same poisoning, and
+        before this it reached the learner as a 500. Raised by reviewer A on
+        PR 86."""
+        fake = Mock()
+        fake.get.return_value = stored
+        fake.ttl.return_value = 30
+
+        with pytest.raises(HTTPException) as exc_info:
+            check_rate_limit(key="login:x", max_attempts=5, window_seconds=60, r=fake)
+
+        assert exc_info.value.status_code == 503
+        assert exc_info.value.headers["Retry-After"] == str(LIMITER_STORE_DOWN_RETRY_AFTER)
+        # And it counted nothing: a refusal is not an attempt.
+        fake.incr.assert_not_called()
+        fake.setex.assert_not_called()
+
+    def test_the_parse_guard_catches_the_parse_and_not_everything_else(self):
+        """Pins the WIDTH of the parse's `except`, which nothing else can. Every
+        other row drives a `ValueError`, so widening that catch to `Exception`
+        leaves them all green while any bug on that line silently becomes "try
+        again in a minute". The only way to see the difference is to make the
+        parse itself raise something that is not a parse failure."""
+
+        class _CounterThatBlowsUp:
+            def __int__(self):
+                raise RuntimeError("not a parse failure")
+
+        fake = Mock()
+        fake.get.return_value = _CounterThatBlowsUp()
+        fake.ttl.return_value = 30
+
+        with pytest.raises(RuntimeError, match="not a parse failure"):
+            check_rate_limit(key="login:x", max_attempts=5, window_seconds=60, r=fake)
+
+    def test_an_unreadable_counter_tells_the_operator_what_it_found(self, caplog):
+        """The operator needs the class, because a poisoned key is fixed by
+        deleting the key and an outage is not."""
+        fake = Mock()
+        fake.get.return_value = b"not-a-number"
+        fake.ttl.return_value = 30
+
+        with caplog.at_level(logging.ERROR):
+            with pytest.raises(HTTPException):
+                check_rate_limit(key="login:bob", max_attempts=5, window_seconds=60, r=fake)
+
+        assert len(caplog.records) == 1
+        message = caplog.records[0].getMessage()
+        assert "store unavailable" in message
+        assert "login:bob" in message
+        assert "ValueError" in message
+
     def test_a_failure_that_is_not_the_store_is_left_alone(self):
         """The catch must not become a blanket. A bug in this process is not an
         outage, and turning one into "try again in a minute" would hide it from
-        the operator and promise the learner a recovery that never comes."""
+        the operator and promise the learner a recovery that never comes. The
+        parse of the counter is the one exception, and its `try` is tight around
+        that one line: a `ValueError` from anywhere else still propagates, which
+        is what this row holds."""
         fake = Mock()
         fake.get.side_effect = ValueError("not a redis failure")
 
