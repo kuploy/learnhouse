@@ -1,15 +1,16 @@
 'use client'
 import { useLHSession } from '@components/Contexts/LHSessionContext'
 import React, { useEffect, useState } from 'react'
-import { AlertTriangle, CheckCircle, Loader2, Mail, Ticket, UserPlus, X } from 'lucide-react'
+import { AlertTriangle, CheckCircle, Loader2, Lock, Mail, Ticket, UserPlus, X } from 'lucide-react'
 import { useOrg } from '@components/Contexts/OrgContext'
 import UserAvatar from '@components/Objects/UserAvatar'
 import OpenSignUpComponent from './OpenSignup'
 import InviteOnlySignUpComponent from './InviteOnlySignUp'
-import { useRouter, useSearchParams } from 'next/navigation'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { validateInviteCode } from '@services/organizations/invites'
 import { joinOrg } from '@services/organizations/orgs'
-import { getUriWithOrg } from '@services/config/config'
+import { getLEARNHOUSE_TOP_DOMAIN_VAL, getUriWithOrg } from '@services/config/config'
+import { useAuth } from '@components/Contexts/AuthContext'
 import { useTranslation } from 'react-i18next'
 import AuthLayout from '@components/Auth/AuthLayout'
 import FormLayout, {
@@ -21,7 +22,14 @@ import * as Form from '@radix-ui/react-form'
 
 interface SignUpClientProps {
   org: any
-  instanceIsTheSignIn: boolean
+  // FORK (kuploy-learnhouse#84): whether this org accepts an Academy password
+  // at all. Resolved in the server component from the org's own
+  // `allow_academy_passwords` switch -- see `services/auth/kuploy.ts`. False
+  // means there is no password to make here, so no password field is drawn.
+  passwordsAllowed: boolean
+  // The name of the Kuploy instance that signs people in, or null when the
+  // operator configured none. Only read when `passwordsAllowed` is false.
+  kuployName?: string | null
 }
 
 function SignUpClient(props: SignUpClientProps) {
@@ -41,8 +49,8 @@ function SignUpClient(props: SignUpClientProps) {
       {joinMethod == 'open' &&
         (session.status == 'authenticated' ? (
           <LoggedInJoinScreen inviteCode={inviteCode} org={props.org} />
-        ) : props.instanceIsTheSignIn ? (
-          <ToLogin />
+        ) : !props.passwordsAllowed ? (
+          <InstanceSignUp org={props.org} kuployName={props.kuployName ?? null} />
         ) : (
           <div className="flex-1 flex flex-row">
             <OpenSignUpComponent />
@@ -52,6 +60,15 @@ function SignUpClient(props: SignUpClientProps) {
         (inviteCode ? (
           session.status == 'authenticated' ? (
             <LoggedInJoinScreen inviteCode={inviteCode} org={props.org} />
+          ) : !props.passwordsAllowed ? (
+            // FORK (kuploy-learnhouse#84): the invite-only form asked for a
+            // password too, and nothing here used to look at the switch --
+            // `instanceIsTheSignIn` only ever guarded the open path above. An
+            // invited learner on an org whose switch is off picked a
+            // password, confirmed their address, and found out at the sign-in
+            // form. The invite code survives the round trip, so they come
+            // back to the join screen two lines up.
+            <InstanceSignUp org={props.org} kuployName={props.kuployName ?? null} />
           ) : (
             <div className="flex-1 flex flex-row">
               <InviteOnlySignUpComponent inviteCode={inviteCode} />
@@ -64,17 +81,80 @@ function SignUpClient(props: SignUpClientProps) {
   )
 }
 
-// FORK (kuploy-learnhouse#29): the instance is the sign-in, so there is no
-// password to make here. Waits until the session is known to be signed out.
-const ToLogin = () => {
-  const session = useLHSession() as any
-  const router = useRouter()
+// FORK (kuploy-learnhouse#84): what a learner gets instead of the password
+// fields on an org whose `allow_academy_passwords` is off: the one door that
+// works, and nothing to fill in.
+//
+// IT REPLACED A REDIRECT TO `/login` (kuploy-learnhouse#29), for two reasons.
+// A redirect could not serve the invite-only path at all -- `/login` has no
+// invite code and no way to carry one -- and #29's redirect fired on the
+// environment flag, so an org that turned the switch back ON still never saw
+// a sign-up form. The switch now decides, and it decides on every render.
+//
+// `callbackUrl` is this page's own path and query, so an invited learner
+// returns to `/signup?inviteCode=...` and the join screen above takes over.
+// A bare `/redirect_from_auth`, which is what `/login` sends, would drop the
+// invite on the floor.
+export const instanceCallbackUrl = (pathname: string, search: string) =>
+  search ? `${pathname}?${search}` : pathname
 
-  useEffect(() => {
-    if (session.status === 'unauthenticated') router.replace('/login')
-  }, [session.status, router])
+// Exported only so a test can call the button's handler. The markup says
+// which words the card shows; it cannot say where the button goes, and
+// `signIn('google', ...)` or a dropped org cookie looks identical in it.
+export const InstanceSignUp = ({ org, kuployName }: { org: any; kuployName: string | null }) => {
+  const { t } = useTranslation()
+  const { signIn } = useAuth()
+  const pathname = usePathname()
+  const search = useSearchParams().toString()
 
-  return null
+  const goToInstance = () => {
+    if (org?.slug) {
+      const topDomain = getLEARNHOUSE_TOP_DOMAIN_VAL()
+      const isSecure = window.location.protocol === 'https:'
+      const secureAttr = isSecure ? '; secure' : ''
+      const baseAttributes = `; path=/; SameSite=Lax${secureAttr}`
+      const domainAttr = topDomain === 'localhost' ? '' : `; domain=.${topDomain}`
+      document.cookie = `LH_oauth_orgslug=${org.slug}${baseAttributes}${domainAttr}`
+      document.cookie = `LH_oauth_org_id=${org.id}${baseAttributes}${domainAttr}`
+    }
+    signIn('kuploy', { callbackUrl: instanceCallbackUrl(pathname, search) })
+  }
+
+  return (
+    <div className="flex-1 flex flex-row">
+      <div className="m-auto w-full max-w-sm px-6 py-8 sm:py-0">
+        <div className="mb-8">
+          <h1 className="text-2xl font-bold text-gray-900">{t('auth.join_organization')}</h1>
+          {/* The same sentence the login card uses, so the two doors read
+              alike and no new string needs translating into 22 locales. The
+              operator's site name is interpolated; the words around it are
+              translated.
+
+              `kuployName` is never null here: this card only renders when the
+              switch said no, and the switch is only asked when the instance
+              IS configured, which is the one case `resolveKuploySignIn`
+              returns a name for (`services/auth/kuploy.ts`). */}
+          <p className="text-gray-500 mt-1">
+            {t('auth.kuploy_sign_in_desc', { name: kuployName })}
+          </p>
+        </div>
+
+        <div className="bg-white rounded-xl p-6 nice-shadow">
+          {/* Alone in the card. There is no "use a password instead" escape
+              hatch as there is on `/login`: that hatch exists because the
+              org's switch may be on, and this branch only runs when it is
+              off. */}
+          <button
+            onClick={goToInstance}
+            className="flex items-center justify-center gap-2 w-full py-2.5 bg-gray-900 text-white font-medium rounded-lg hover:bg-gray-800 transition-colors"
+          >
+            <Lock size={16} />
+            <span>{t('auth.kuploy_continue_with', { name: kuployName })}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  )
 }
 
 // FORK (kuploy-learnhouse#45): a member has nothing to join. An invite link is
