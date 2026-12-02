@@ -710,8 +710,10 @@ class TestALimiterOutageRefusesInAShapeTheCallerCanRead:
     )
     def test_every_way_the_store_can_fail_to_answer_refuses(self, error):
         """The issue names `ConnectionError`; narrowing the catch to it would
-        pass that sentence and still hand a learner a 500 for a timeout, for a
-        Redis still loading its dataset, or for a poisoned counter key."""
+        pass that sentence and still hand a learner a 500 for a timeout or for a
+        poisoned counter key. Not for `loading`: `BusyLoadingError` subclasses
+        `ConnectionError`, so that row stays green under the narrowing and is
+        kept for the behaviour, not as a pin on the catch's width."""
         with pytest.raises(HTTPException) as exc_info:
             check_rate_limit(key="login:x", max_attempts=5, window_seconds=60,
                              r=self._dying("get", error))

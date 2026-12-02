@@ -57,12 +57,16 @@ Redis holds the counters that limit how often someone can try to sign in, sign
 up or reset a password. While Redis is unreachable, those limits cannot be
 counted, so LearnHouse turns people away instead of letting everyone through:
 
-- People see **"Service temporarily unavailable. Please try again in a
-  minute."** on sign-in, sign-up and password reset, and their browser is told
-  to retry after a minute.
+- On **sign-up and password reset**, people see **"Service temporarily
+  unavailable. Please try again in a minute."**
+- On **sign-in**, people see a generic **"Login failed"** instead, and their
+  browser is not told to retry. The sign-in page does not yet read this kind of
+  refusal, so the wording is the same one a wrong password gives. Someone
+  telling you sign-in is broken during a Redis outage is seeing this.
 - The log carries one line per refusal, beginning `Rate limiter store
   unavailable`, naming the limit it was checking and the error Redis gave. Grep
-  for that line to tell this apart from an application error.
+  for that line to tell this apart from an application error — on sign-in it is
+  the only way to tell.
 
 If you see those, check Redis first with `learnhouse health`. Sign-in starts
 working again on its own once Redis answers — nothing needs restarting.

@@ -363,7 +363,8 @@ async def signWithKuploy(
         # the thing #1476 exists to stop, and on these Academies SSO is the
         # only way in. Two steps earlier the same request fails the other way
         # on the invite gate, catching the same error and degrading to "no
-        # invite found" (`routers/auth.py:553`), and that difference is
+        # invite found" (the `except Exception` around the invite lookup in
+        # `third_party_login`, `routers/auth.py`), and that difference is
         # deliberate — a gate that cannot be read may be skipped, a cap that
         # cannot be counted may not.
         #
