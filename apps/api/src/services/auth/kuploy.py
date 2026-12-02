@@ -567,8 +567,13 @@ async def may_renew_session(
     five places, and all five now carry an `amr`: `/login`, `/oauth`, this
     route's own rotation, the admin magic-link consume
     (`services/admin/admin.py`), and `/verify-email`'s auto sign-in. Add a
-    sixth without a stamp and its sessions silently become password ones,
-    which `TestTheMintsCarryTheMarker` pins one row per door. The `amr`-less
+    sixth without a stamp and its sessions silently become password ones.
+    Every one of the five is pinned, in three places, not one:
+    `TestTheMintsCarryTheMarker` has `/oauth`, `/login` and the magic link;
+    `TestVerifyEmailIsAPasswordDoorToo` has `/verify-email`; and
+    `TestRefreshStopsRenewingAPasswordSession` has the rotation's carry
+    forward. Count only the first class and the roster looks stale (review
+    6143010742 caught the sentence pointing at one of the three). The `amr`-less
     access token in `issue_user_token` is not one of them: it mints no refresh
     token, so it never reaches this function (review 6142845795 walked the
     roster, review 6142860910 found `/verify-email`).

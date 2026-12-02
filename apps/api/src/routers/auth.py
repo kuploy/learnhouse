@@ -815,9 +815,16 @@ async def api_verify_email(
     # door. Verification has already been recorded above -- the account is
     # verified either way -- and what the switch withholds is the free
     # session, so the caller is sent to the instance button like any other
-    # password sign-in. `tokens: None` is what the web proxy reads: it sets
-    # no cookies and no `LH_session` marker when the tokens are absent
-    # (`apps/web/app/api/auth/[...path]/route.ts:206-233`).
+    # password sign-in.
+    #
+    # THE BROWSER GETS NO COOKIE, BUT NOT BECAUSE `tokens` IS NULL. The web
+    # proxy does `responseData.tokens || responseData`
+    # (`apps/web/app/api/auth/[...path]/route.ts:210`), so a null `tokens`
+    # falls through to the WHOLE BODY rather than short-circuiting. What stops
+    # the cookie is that the body has no top-level `access_token`. Add one --
+    # anything flat and token-shaped in this return -- and the proxy sets the
+    # cookie from it and this gate leaks in silence. Corrected by review
+    # 6143055118, which read the proxy instead of taking my word for it.
     if not await may_use_academy_password(user, db_session):
         return {
             "message": message,
