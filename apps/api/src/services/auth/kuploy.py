@@ -561,6 +561,17 @@ async def may_renew_session(
     nothing at all for a month for anyone already signed in. The cost is that
     an SSO user in such an org signs in once more -- and signing in again is a
     click on the instance button, no password involved.
+
+    "EVERY TOKEN MINTED BEFORE THIS SHIPPED" IS THE WHOLE OF IT, and it only
+    stays true while every mint stamps. A refresh token comes from exactly
+    five places, and all five now carry an `amr`: `/login`, `/oauth`, this
+    route's own rotation, the admin magic-link consume
+    (`services/admin/admin.py`), and `/verify-email`'s auto sign-in. Add a
+    sixth without a stamp and its sessions silently become password ones,
+    which `TestTheMintsCarryTheMarker` pins one row per door. The `amr`-less
+    access token in `issue_user_token` is not one of them: it mints no refresh
+    token, so it never reaches this function (review 6142845795 walked the
+    roster, review 6142860910 found `/verify-email`).
     """
     if amr in AMR_NOT_A_PASSWORD:
         return True

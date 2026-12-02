@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from fastapi import HTTPException, Response
+from sqlmodel import select
 
 from src.db.organization_config import OrganizationConfig
 from src.db.user_organizations import UserOrganization
@@ -282,7 +283,10 @@ class TestRefreshStopsRenewingAPasswordSession:
     a door that never asked it.
     """
 
-    async def _refresh(self, db, mock_request, *, amr, email="trainee@test.com"):
+    async def _refresh(
+        self, db, mock_request, *, amr, email="trainee@test.com", mark=None
+    ):
+        """Drive the real route. `mark` lets a row watch the jti be consumed."""
         from src.routers.auth import JWT_REFRESH_COOKIE_NAME, refresh
         from src.security.auth import create_refresh_token
 
@@ -295,7 +299,8 @@ class TestRefreshStopsRenewingAPasswordSession:
         ), patch(
             "src.routers.auth._is_token_revoked_for_user", return_value=False
         ), patch(
-            "src.routers.auth._mark_refresh_jti_used", return_value=True
+            "src.routers.auth._mark_refresh_jti_used",
+            mark if mark is not None else Mock(return_value=True),
         ), patch(
             "src.routers.auth.get_cookie_domain_for_request", return_value=None
         ), patch("src.routers.auth.is_request_secure", return_value=False):
@@ -391,6 +396,30 @@ class TestRefreshStopsRenewingAPasswordSession:
                 request=request, response=Response(), db_session=db
             )
         assert second["access_token"]
+
+    @pytest.mark.asyncio
+    async def test_a_refused_renewal_does_not_consume_the_jti(
+        self, db, org, mock_request, instance_is_the_sign_in
+    ):
+        """The gate runs BEFORE the jti is spent, and that order is load-bearing.
+
+        Both reviewers found this one surviving: moving the
+        `may_renew_session` call below the jti block left every other row
+        green, because they all stub the marker with a plain `return_value`
+        and so cannot see whether it ran (review 6142860910 wrote the pin;
+        review 6142845795 measured the same survivor).
+
+        What the wrong order costs: the refused call spends the token, the tab
+        retries with it, the retry is read as a replay, and
+        `revoke_user_sessions_before` takes out every session the account has
+        -- the instance-SSO ones this switch exists to keep included.
+        """
+        await _config(db, org, allow=False)
+        await _member(db, org)
+        mark = Mock(return_value=True)
+        with pytest.raises(HTTPException):
+            await self._refresh(db, mock_request, amr=AMR_PASSWORD, mark=mark)
+        mark.assert_not_called()
 
 
 class TestTheRenewalRuleItself:
@@ -584,3 +613,74 @@ class TestTheMintsCarryTheMarker:
 
         assert mk_access.call_args.kwargs["data"]["amr"] == AMR_MAGIC_LINK
         assert mk_refresh.call_args.kwargs["data"]["amr"] == AMR_MAGIC_LINK
+
+
+class TestVerifyEmailIsAPasswordDoorToo:
+    """The fourth way in, found by review 6142845795 and measured there.
+
+    Sign-up is not gated, so on an org with open sign-up anybody could
+    register with an email and a password, click the link in their own inbox,
+    and read the courses for the access token's eight hours -- never touching
+    the instance button, on an org whose switch is off. The docs page and
+    `MembersAdminToggle` both say the instance is the only door, so the code
+    closes it rather than the sentences being softened.
+    """
+
+    async def _verify(self, db, mock_request, email="trainee@test.com"):
+        from src.routers.auth import VerifyEmailRequest, api_verify_email
+
+        member = (
+            await db.execute(select(User).where(User.email == email))
+        ).scalars().first()
+        with patch(
+            "src.routers.auth.check_email_verification_rate_limit",
+            return_value=(True, None),
+        ), patch(
+            "src.routers.auth.verify_email_token",
+            new_callable=AsyncMock,
+            return_value=(member, "Email verified"),
+        ), patch("src.routers.auth.set_auth_cookies") as cookies:
+            body = await api_verify_email(
+                request=mock_request,
+                response=Response(),
+                body=VerifyEmailRequest(
+                    token="t", user_uuid="u", org_uuid="o"
+                ),
+                db_session=db,
+            )
+        return body, cookies
+
+    @pytest.mark.asyncio
+    async def test_no_session_is_issued_while_the_switch_is_off(
+        self, db, org, mock_request, instance_is_the_sign_in
+    ):
+        await _config(db, org, allow=False)
+        await _member(db, org)
+        body, cookies = await self._verify(db, mock_request)
+        # The verification itself still happened -- only the free session is
+        # withheld, and no cookie reaches the browser.
+        assert body["message"] == "Email verified"
+        assert body["tokens"] is None
+        cookies.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_the_session_is_issued_and_stamped_while_it_is_on(
+        self, db, org, mock_request, instance_is_the_sign_in
+    ):
+        await _config(db, org, allow=True)
+        await _member(db, org)
+        body, cookies = await self._verify(db, mock_request)
+        assert body["tokens"]["access_token"]
+        cookies.assert_called_once()
+        # Stamped `password`, because that is what it is: without the stamp
+        # the session is unmarked, unmarked means password anyway, and the
+        # docstring's "every token minted before this shipped" stops being
+        # the whole of it.
+        assert (
+            TestTheMintsCarryTheMarker()._amr(body["tokens"]["access_token"])
+            == AMR_PASSWORD
+        )
+        assert (
+            TestTheMintsCarryTheMarker()._amr(body["tokens"]["refresh_token"])
+            == AMR_PASSWORD
+        )

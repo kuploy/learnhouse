@@ -773,10 +773,19 @@ async def api_verify_email(
     """
     Verify user email with token.
 
-    On success the user is also signed in automatically: access/refresh cookies
-    are set (same as ``/login``) and the tokens are returned in the body so a
-    same-origin proxy can mirror them. This spares newly-verified users from
-    re-entering their password right after confirming their email.
+    On success the user is usually also signed in automatically: access/refresh
+    cookies are set (same as ``/login``) and the tokens are returned in the body
+    so a same-origin proxy can mirror them. This spares newly-verified users
+    from re-entering their password right after confirming their email.
+
+    FORK (kuploy-learnhouse#58): that auto sign-in is a PASSWORD DOOR, so it
+    asks the Academy-password rule exactly as ``/login`` does. Without that,
+    someone who registers with an email and a password and clicks the link in
+    their own inbox read the courses for the access token's eight hours on an
+    org whose switch is off, never touching the instance button -- and on an
+    org with open sign-up that is anybody (review 6142845795 measured it).
+    Email verification itself still happens; only the session is withheld, so
+    the body comes back with ``tokens: None`` and no cookies are set.
     """
     # Rate limit: 5 attempts per 5 minutes. Key strictly on the stable
     # user_uuid (+ org_uuid) identity, NOT on the attacker-controllable
@@ -802,12 +811,30 @@ async def api_verify_email(
         org_uuid=body.org_uuid,
     )
 
-    # Auto sign-in: issue a session exactly like /login (sub = email).
+    # FORK (kuploy-learnhouse#58): the auto sign-in is the fourth password
+    # door. Verification has already been recorded above -- the account is
+    # verified either way -- and what the switch withholds is the free
+    # session, so the caller is sent to the instance button like any other
+    # password sign-in. `tokens: None` is what the web proxy reads: it sets
+    # no cookies and no `LH_session` marker when the tokens are absent
+    # (`apps/web/app/api/auth/[...path]/route.ts:206-233`).
+    if not await may_use_academy_password(user, db_session):
+        return {
+            "message": message,
+            "user": UserRead.model_validate(user),
+            "tokens": None,
+        }
+
+    # Auto sign-in: issue a session exactly like /login -- same `sub`, and the
+    # same `amr` stamp, because this IS a password session and `refresh` has to
+    # be able to tell (see AMR_PASSWORD in services/auth/kuploy.py).
     access_token = create_access_token(
-        data={"sub": user.email},
+        data={"sub": user.email, "amr": AMR_PASSWORD},
         expires_delta=JWT_ACCESS_TOKEN_EXPIRES,
     )
-    refresh_token = create_refresh_token(data={"sub": user.email})
+    refresh_token = create_refresh_token(
+        data={"sub": user.email, "amr": AMR_PASSWORD}
+    )
     set_auth_cookies(response, access_token, refresh_token, request)
 
     return {
