@@ -47,6 +47,9 @@ def _get_admin_toggle(config: dict, feature: str) -> dict:
         toggle["copilot_enabled"] = v1_feature["copilot_enabled"]
     if "signup_mode" in v1_feature:
         toggle["signup_mode"] = v1_feature["signup_mode"]
+    # FORK (kuploy-learnhouse#58): same reason as the migration's copy.
+    if "allow_academy_passwords" in v1_feature:
+        toggle["allow_academy_passwords"] = v1_feature["allow_academy_passwords"]
     return toggle
 
 

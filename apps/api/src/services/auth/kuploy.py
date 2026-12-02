@@ -96,6 +96,95 @@ def instance_is_the_sign_in() -> bool:
     return bool(kuploy_sso_configured() and os.environ.get(ISSUER_ENV))
 
 
+#: FORK (kuploy-learnhouse#58): the key under an org config's `members`
+#: section. The section itself is named per config version, as `join_open_org`
+#: reads `signup_mode`.
+ALLOW_PASSWORDS_KEY = "allow_academy_passwords"
+
+
+def is_install_admin(user) -> bool:
+    """
+    FORK (kuploy-learnhouse#58): the one account that keeps its password.
+
+    It is the way back into the Academy if the instance sign-in breaks, which
+    is the whole reason the exemption exists. Shared by password sign-in and
+    password reset, so the two cannot drift apart on who is exempt.
+    """
+    return bool(user and user.username == "admin" and getattr(user, "is_superadmin", False))
+
+
+async def org_allows_academy_passwords(org_id: int | None, db_session: AsyncSession) -> bool:
+    """
+    FORK (kuploy-learnhouse#58): whether this org still accepts a password.
+
+    True on an Academy with no instance sign-in wired up, where a password is
+    all there is. Otherwise the org's own switch decides, and it is off by
+    default -- so an org with no config row at all refuses, which is the same
+    answer a row carrying the default gives.
+    """
+    if not instance_is_the_sign_in():
+        return True
+    if org_id is None:
+        return False
+    org_config = (
+        await db_session.execute(
+            select(OrganizationConfig).where(OrganizationConfig.org_id == org_id)
+        )
+    ).scalars().first()
+    if org_config is None:
+        return False
+    config = org_config.config or {}
+    # Read as `join_open_org` reads `signup_mode`: the section is named for the
+    # config version, and a v1 row that was migrated carries the key across.
+    section = (
+        "admin_toggles"
+        if config.get("config_version", "1.0").startswith("2")
+        else "features"
+    )
+    return bool(config.get(section, {}).get("members", {}).get(ALLOW_PASSWORDS_KEY, False))
+
+
+async def may_use_academy_password(user, db_session: AsyncSession) -> bool:
+    """
+    FORK (kuploy-learnhouse#58): whether this account may use its password, to
+    sign in or to reset. ONE rule for both, so neither door outlives the other.
+
+    EVERY ORGANIZATION THE ACCOUNT BELONGS TO HAS TO ALLOW IT. The switch says
+    the instance is the only door into that org's courses, and neither a
+    password session nor a reset code is scoped to one org -- so one org
+    saying no is enough. An account in no organization at all is refused for
+    the same reason a missing config row is: off is the default.
+
+    It asks the account's memberships rather than taking an org id because
+    `/login` and the platform-level reset are handed no org at all. The org
+    the reset endpoints do carry picks the email's branding, not this answer:
+    refusing there as well is what stops a code being sent for a password that
+    sign-in would not accept anyway.
+
+    An unknown email is refused, and the caller answers it the same way it
+    answers a refusal, so neither says whether the address exists.
+    """
+    if not instance_is_the_sign_in():
+        return True
+    if is_install_admin(user):
+        return True
+    if user is None:
+        return False
+    org_ids = list(
+        (
+            await db_session.execute(
+                select(UserOrganization.org_id).where(UserOrganization.user_id == user.id)
+            )
+        ).scalars().all()
+    )
+    if not org_ids:
+        return False
+    for org_id in org_ids:
+        if not await org_allows_academy_passwords(org_id, db_session):
+            return False
+    return True
+
+
 def decode_kuploy_id_token(id_token: str) -> dict:
     """
     Verify the instance's id_token and return its claims.

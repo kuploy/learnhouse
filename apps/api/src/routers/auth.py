@@ -27,7 +27,11 @@ from src.security.auth import (
 from src.services.users.users import security_get_user
 from src.services.auth.utils import signWithGoogle, get_google_user_info
 # FORK (kuploy-cloud#1443): this instance as its own sign-in provider.
-from src.services.auth.kuploy import signWithKuploy, kuploy_verified_email
+from src.services.auth.kuploy import (
+    kuploy_verified_email,
+    may_use_academy_password,
+    signWithKuploy,
+)
 from src.services.dev.dev import isDevModeEnabled
 from src.services.security.rate_limiting import (
     check_login_rate_limit,
@@ -405,6 +409,24 @@ async def login(
                 "code": "EMAIL_NOT_VERIFIED",
                 "message": "Please verify your email address before logging in. Check your inbox for the verification email.",
                 "email": user.email,
+            },
+        )
+
+    # Step 4b: FORK (kuploy-learnhouse#58). The org's own switch decides
+    # whether an Academy password still opens the door while a Kuploy instance
+    # is the sign-in; off, the default, means the instance is the only way in.
+    # The password was already proven correct, so a specific answer here
+    # reveals nothing a stranger could use -- and a learner sent back to a
+    # generic "wrong password" would try the same password again forever.
+    if not await may_use_academy_password(user, db_session):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "PASSWORD_SIGN_IN_DISABLED",
+                "message": (
+                    "Sign in with this site's account. "
+                    "Email and password are turned off here."
+                ),
             },
         )
 
