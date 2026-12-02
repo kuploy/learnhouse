@@ -96,6 +96,25 @@ def instance_is_the_sign_in() -> bool:
     return bool(kuploy_sso_configured() and os.environ.get(ISSUER_ENV))
 
 
+#: FORK (kuploy-learnhouse#58): which door a session came through, stamped into
+#: the access and refresh tokens as `amr`. It exists because `/auth/refresh`
+#: has to re-ask the Academy-password rule — otherwise an operator turns
+#: passwords off, the login form goes away, and every tab already open keeps
+#: renewing itself for up to the refresh token's 30 days (reviews 6142673946
+#: and 6142680253, both measured it). Before this, `/login` and `/oauth` minted
+#: the identical `{"sub": email}` payload, so the refresh route could not tell
+#: a password session from an instance-SSO one.
+AMR_PASSWORD = "password"
+AMR_SSO = "sso"
+AMR_MAGIC_LINK = "magic_link"
+
+#: The doors the Academy-password switch must never close. Turning passwords off
+#: is meant to push everyone through instance SSO, so refusing to renew an SSO
+#: session would log out exactly the people the switch is for. A magic link is
+#: issued by an operator deliberately, one account at a time, and is not a
+#: password either.
+AMR_NOT_A_PASSWORD = frozenset({AMR_SSO, AMR_MAGIC_LINK})
+
 #: FORK (kuploy-learnhouse#58): the key under an org config's `members`
 #: section. The section itself is named per config version, as `join_open_org`
 #: reads `signup_mode`.
@@ -524,3 +543,26 @@ async def join_open_org(
     except Exception:
         logger.warning("Could not add user %s to the organization", user_id, exc_info=True)
         await db_session.rollback()
+
+
+async def may_renew_session(
+    amr: str | None, user, db_session: AsyncSession
+) -> bool:
+    """FORK (kuploy-learnhouse#58): may `/auth/refresh` mint a new pair?
+
+    A session that did not come through a password is renewed whatever the
+    switch says. A password session is renewed only while the switch still
+    allows the account a password, which bounds an operator's "turn passwords
+    off" to the access token's 8 hours instead of the refresh token's 30 days.
+
+    AN UNMARKED TOKEN IS TREATED AS A PASSWORD SESSION, so every token minted
+    before this shipped stops renewing the first time an org has the switch
+    off. That is the deliberate choice: the other way round, the switch does
+    nothing at all for a month for anyone already signed in. The cost is that
+    an SSO user in such an org signs in once more -- and signing in again is a
+    click on the instance button, no password involved.
+    """
+    if amr in AMR_NOT_A_PASSWORD:
+        return True
+    return await may_use_academy_password(user, db_session)
+

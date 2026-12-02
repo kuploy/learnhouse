@@ -18,6 +18,10 @@ from src.db.user_organizations import UserOrganization
 from src.db.users import User
 from src.security.security import security_hash_password
 from src.services.auth.kuploy import (
+    AMR_MAGIC_LINK,
+    AMR_PASSWORD,
+    AMR_SSO,
+    may_renew_session,
     may_use_academy_password,
     org_allows_academy_passwords,
 )
@@ -40,6 +44,37 @@ async def _config(db, org, *, allow=None, version="2.0", members=None):
         )
     )
     await db.commit()
+
+
+def _request_carrying(refresh_token):
+    """A real Request with the refresh cookie set.
+
+    Not a Mock: `Request.cookies` is a read-only property, and the point of
+    these rows is that the live route reads the live token.
+    """
+    from starlette.requests import Request
+
+    from src.routers.auth import JWT_REFRESH_COOKIE_NAME
+
+    return Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/auth/refresh",
+            "query_string": b"",
+            "root_path": "",
+            "scheme": "http",
+            "server": ("testserver", 80),
+            "client": ("1.2.3.4", 1234),
+            "headers": [
+                (b"host", b"testserver"),
+                (
+                    b"cookie",
+                    f"{JWT_REFRESH_COOKIE_NAME}={refresh_token}".encode(),
+                ),
+            ],
+        }
+    )
 
 
 async def _member(db, org, *, uid=901, email="trainee@test.com", username="Trainee1"):
@@ -235,3 +270,186 @@ class TestLoginRefusesThePassword:
         body = await self._login(db, mock_request)
         assert body["tokens"]["access_token"]
         assert body["user"].email == "trainee@test.com"
+
+
+class TestRefreshStopsRenewingAPasswordSession:
+    """The blocker both reviewers measured (6142673946, 6142680253).
+
+    Without this, turning the switch off takes the login form away and nothing
+    else: a tab already open keeps calling `/auth/refresh` and gets a fresh
+    pair for up to the refresh token's 30 days. Every row here drives the real
+    route with a real token, because the bug was never in the rule -- it was in
+    a door that never asked it.
+    """
+
+    async def _refresh(self, db, mock_request, *, amr, email="trainee@test.com"):
+        from src.routers.auth import JWT_REFRESH_COOKIE_NAME, refresh
+        from src.security.auth import create_refresh_token
+
+        data = {"sub": email}
+        if amr is not None:
+            data["amr"] = amr
+        request = _request_carrying(create_refresh_token(data))
+        with patch(
+            "src.routers.auth.check_refresh_rate_limit", return_value=(True, 0)
+        ), patch(
+            "src.routers.auth._is_token_revoked_for_user", return_value=False
+        ), patch(
+            "src.routers.auth._mark_refresh_jti_used", return_value=True
+        ), patch(
+            "src.routers.auth.get_cookie_domain_for_request", return_value=None
+        ), patch("src.routers.auth.is_request_secure", return_value=False):
+            return await refresh(
+                request=request, response=Response(), db_session=db
+            )
+
+    @pytest.mark.asyncio
+    async def test_a_password_session_stops_renewing_once_the_switch_is_off(
+        self, db, org, mock_request, instance_is_the_sign_in
+    ):
+        await _config(db, org, allow=False)
+        await _member(db, org)
+        with pytest.raises(HTTPException) as exc:
+            await self._refresh(db, mock_request, amr=AMR_PASSWORD)
+        assert exc.value.status_code == 401
+
+    @pytest.mark.asyncio
+    async def test_an_sso_session_keeps_renewing_while_the_switch_is_off(
+        self, db, org, mock_request, instance_is_the_sign_in
+    ):
+        """The row that stops the obvious fix from being the wrong one.
+
+        `/login` and `/oauth` used to mint the identical payload, so asking the
+        password rule in `refresh` without reading `amr` would log out every
+        instance-SSO session in an org that turned passwords off -- the exact
+        people the switch exists to push through that door.
+        """
+        await _config(db, org, allow=False)
+        await _member(db, org)
+        body = await self._refresh(db, mock_request, amr=AMR_SSO)
+        assert body["access_token"]
+
+    @pytest.mark.asyncio
+    async def test_a_magic_link_session_keeps_renewing_while_the_switch_is_off(
+        self, db, org, mock_request, instance_is_the_sign_in
+    ):
+        await _config(db, org, allow=False)
+        await _member(db, org)
+        body = await self._refresh(db, mock_request, amr=AMR_MAGIC_LINK)
+        assert body["access_token"]
+
+    @pytest.mark.asyncio
+    async def test_an_unmarked_session_is_treated_as_a_password_one(
+        self, db, org, mock_request, instance_is_the_sign_in
+    ):
+        """Every token minted before this shipped carries no `amr`.
+
+        Refusing them is the deliberate call: read as SSO instead, the switch
+        would do nothing for a month for anyone already signed in.
+        """
+        await _config(db, org, allow=False)
+        await _member(db, org)
+        with pytest.raises(HTTPException) as exc:
+            await self._refresh(db, mock_request, amr=None)
+        assert exc.value.status_code == 401
+
+    @pytest.mark.asyncio
+    async def test_a_password_session_renews_while_the_switch_is_on(
+        self, db, org, mock_request, instance_is_the_sign_in
+    ):
+        await _config(db, org, allow=True)
+        await _member(db, org)
+        body = await self._refresh(db, mock_request, amr=AMR_PASSWORD)
+        assert body["access_token"]
+
+    @pytest.mark.asyncio
+    async def test_the_rotated_pair_keeps_its_amr(
+        self, db, org, mock_request, instance_is_the_sign_in
+    ):
+        """Dropping `amr` on rotation would refuse the SSO session one hop later.
+
+        So this renews twice, feeding the SECOND call the refresh token the
+        FIRST one handed back.
+        """
+        from src.routers.auth import JWT_REFRESH_COOKIE_NAME, refresh
+
+        await _config(db, org, allow=False)
+        await _member(db, org)
+        first = await self._refresh(db, mock_request, amr=AMR_SSO)
+
+        request = _request_carrying(first["refresh_token"])
+        with patch(
+            "src.routers.auth.check_refresh_rate_limit", return_value=(True, 0)
+        ), patch(
+            "src.routers.auth._is_token_revoked_for_user", return_value=False
+        ), patch(
+            "src.routers.auth._mark_refresh_jti_used", return_value=True
+        ), patch(
+            "src.routers.auth.get_cookie_domain_for_request", return_value=None
+        ), patch("src.routers.auth.is_request_secure", return_value=False):
+            second = await refresh(
+                request=request, response=Response(), db_session=db
+            )
+        assert second["access_token"]
+
+
+class TestTheRenewalRuleItself:
+    """`may_renew_session` on its own, so the two arms are pinned apart."""
+
+    @pytest.mark.asyncio
+    async def test_a_non_password_door_never_asks_the_switch(self, db):
+        asked = Mock(side_effect=AssertionError("the switch was asked"))
+        with patch("src.services.auth.kuploy.may_use_academy_password", asked):
+            assert await may_renew_session(AMR_SSO, None, db) is True
+            assert await may_renew_session(AMR_MAGIC_LINK, None, db) is True
+
+    @pytest.mark.asyncio
+    async def test_a_password_door_returns_whatever_the_switch_says(
+        self, db, org, instance_is_the_sign_in
+    ):
+        await _config(db, org, allow=False)
+        member = await _member(db, org)
+        assert await may_renew_session(AMR_PASSWORD, member, db) is False
+        assert await may_renew_session(None, member, db) is False
+
+
+class TestTheInstallAdminExemptionNeedsBothHalves:
+    """Reviewer A's surviving mutant (6142673946).
+
+    Dropping `and getattr(user, "is_superadmin", False)` left all 90 green, so
+    the exemption quietly became "whoever holds the name `admin`". That is the
+    whole difference between Ed's "the operator's own account" and anyone who
+    gets that username, so it needs its own row even though
+    `services/users/users.py:134` refuses a second account with it today.
+    """
+
+    @pytest.mark.asyncio
+    async def test_the_name_admin_without_superadmin_is_refused(
+        self, db, org, instance_is_the_sign_in
+    ):
+        await _config(db, org, allow=False)
+        impostor = await _member(
+            db, org, uid=905, email="admin2@test.com", username="admin"
+        )
+        assert getattr(impostor, "is_superadmin", False) is not True
+        assert await may_use_academy_password(impostor, db) is False
+
+
+class TestTheConfigVersionDefault:
+    """`[core] reviewer`'s nit (6142680253): every `_config` row wrote a version,
+    so flipping the `"1.0"` default to `"2.0"` left 56/56 green."""
+
+    @pytest.mark.asyncio
+    async def test_a_row_with_no_config_version_is_read_as_v1(
+        self, db, org, instance_is_the_sign_in
+    ):
+        db.add(
+            OrganizationConfig(
+                org_id=org.id,
+                config={"features": {"members": {"allow_academy_passwords": True}}},
+                creation_date="now",
+                update_date="now",
+            )
+        )
+        await db.commit()
+        assert await org_allows_academy_passwords(org.id, db) is True

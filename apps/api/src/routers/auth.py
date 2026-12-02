@@ -28,7 +28,10 @@ from src.services.users.users import security_get_user
 from src.services.auth.utils import signWithGoogle, get_google_user_info
 # FORK (kuploy-cloud#1443): this instance as its own sign-in provider.
 from src.services.auth.kuploy import (
+    AMR_PASSWORD,
+    AMR_SSO,
     kuploy_verified_email,
+    may_renew_session,
     may_use_academy_password,
     signWithKuploy,
 )
@@ -265,6 +268,16 @@ async def refresh(
     if _is_token_revoked_for_user(user.id, issued_at):
         raise credentials_exception
 
+    # FORK (kuploy-learnhouse#58): a password session stops renewing once the
+    # org turns Academy passwords off. Without this the switch removes the
+    # login form and nothing else: an open tab renews itself for up to the
+    # refresh token's 30 days, so an operator shuts the door and watches people
+    # keep walking through it. Asked BEFORE the jti is consumed, so a refused
+    # renewal does not burn the token and get a legitimate user flagged as a
+    # replay afterwards.
+    if not await may_renew_session(payload.get("amr"), user, db_session):
+        raise credentials_exception
+
     # One-time-use rotation with replay detection. Atomically mark this
     # refresh token's jti as consumed. The FIRST presentation succeeds; any
     # subsequent presentation of the SAME token (a replay) is treated as
@@ -280,11 +293,17 @@ async def refresh(
             revoke_user_sessions_before(user.id)
             raise credentials_exception
 
+    # FORK (kuploy-learnhouse#58): carry `amr` forward. Dropping it here would
+    # make every rotated token look unmarked, and one refresh later an SSO
+    # session would be refused as if it were a password one.
+    amr = payload.get("amr")
     new_access_token = create_access_token(
-        data={"sub": email},
+        data={"sub": email, **({"amr": amr} if amr else {})},
         expires_delta=JWT_ACCESS_TOKEN_EXPIRES,
     )
-    new_refresh_token = create_refresh_token(data={"sub": email})
+    new_refresh_token = create_refresh_token(
+        data={"sub": email, **({"amr": amr} if amr else {})}
+    )
 
     cookie_domain = get_cookie_domain_for_request(request)
     is_secure = is_request_secure(request)
@@ -436,11 +455,17 @@ async def login(
     await update_login_info(user, client_ip, db_session)
 
     # Step 6: Issue tokens
+    # FORK (kuploy-learnhouse#58): `amr` records WHICH DOOR this session came
+    # through, because `refresh` has to re-ask the Academy-password rule and
+    # cannot otherwise tell a password session from an instance-SSO one — both
+    # used to mint the identical `{"sub": email}` payload. See AMR_PASSWORD.
     access_token = create_access_token(
-        data={"sub": username},
+        data={"sub": username, "amr": AMR_PASSWORD},
         expires_delta=JWT_ACCESS_TOKEN_EXPIRES
     )
-    refresh_token = create_refresh_token(data={"sub": username})
+    refresh_token = create_refresh_token(
+        data={"sub": username, "amr": AMR_PASSWORD}
+    )
 
     set_auth_cookies(response, access_token, refresh_token, request)
 
@@ -638,11 +663,15 @@ async def third_party_login(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    # FORK (kuploy-learnhouse#58): NOT a password session. The Academy-password
+    # switch must never reach this door — turning passwords off is meant to
+    # push everyone HERE, so refusing to renew these would log out the very
+    # people the switch is for.
     access_token = create_access_token(
-        data={"sub": user.email},
+        data={"sub": user.email, "amr": AMR_SSO},
         expires_delta=JWT_ACCESS_TOKEN_EXPIRES
     )
-    refresh_token = create_refresh_token(data={"sub": user.email})
+    refresh_token = create_refresh_token(data={"sub": user.email, "amr": AMR_SSO})
 
     set_auth_cookies(response, access_token, refresh_token, request)
 
