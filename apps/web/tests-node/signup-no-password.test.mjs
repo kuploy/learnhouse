@@ -21,7 +21,7 @@ import assert from 'node:assert/strict'
 
 import { load, React, renderToStaticMarkup, i18nStub, iconStub } from './load-tsx.mjs'
 
-const TESTS_WRITTEN = 26
+const TESTS_WRITTEN = 28
 let ran = 0
 const t = (name, fn) => {
   ran += 1
@@ -293,8 +293,7 @@ t('a signed-in member following an invite still gets the join screen, not the ca
 // ── where the button actually goes ───────────────────────────────────────────
 
 /** Load the card the same way twice: one row drives it, one row counts its doors. */
-const loadCard = (calls = []) =>
-  load('app/auth/signup/signup.tsx', {
+const cardStubs = (calls = []) => ({
     'react-i18next': i18nStub,
     'lucide-react': iconStub,
     'next/navigation': {
@@ -302,9 +301,11 @@ const loadCard = (calls = []) =>
       usePathname: () => '/signup',
       useSearchParams: () => new URLSearchParams({ inviteCode: 'ABC123' }),
     },
-    // A real <a>, not a passthrough. `({ children }) => children` makes a
-    // `Link` vanish into its children, and the one-door row counts elements --
-    // so a second door written as `<Link>` would not be counted at all.
+    // A real <a>, not a passthrough. The one-door row renders this card and
+    // counts doors in the HTML, so a passthrough would leave a `<Link>` door
+    // with no `<a>` in the output and the census would miss it. Pinned by
+    // 'the Link stub is what puts a door in the HTML' below -- simplifying
+    // this back to `({ children }) => children` is what that row catches.
     'next/link': ({ children, ...rest }) => React.createElement('a', rest, children),
     '@components/Contexts/LHSessionContext': { useLHSession: () => ({ status: 'unauthenticated' }) },
     '@components/Contexts/OrgContext': { useOrg: () => null },
@@ -321,7 +322,9 @@ const loadCard = (calls = []) =>
     '@services/auth/auth': { signup: () => {}, signUpWithInviteCode: () => {} },
     '@services/organizations/invites': { validateInviteCode: () => {} },
     '@services/organizations/orgs': { joinOrg: () => {} },
-  })
+})
+
+const loadCard = (calls = []) => load('app/auth/signup/signup.tsx', cardStubs(calls))
 
 t('the button signs in at the instance and says which org is being joined', () => {
   // The markup carries the card\'s words, not its destination. Without this
@@ -362,6 +365,9 @@ t('the button signs in at the instance and says which org is being joined', () =
   )
 })
 
+/** How many ways into the card the rendered HTML offers. */
+const countDoors = (html) => (html.match(/<(?:a|button)[\s>]/g) ?? []).length
+
 t('the card offers exactly one door, and it is the instance one', () => {
   // The point of this issue is that a learner is offered only what the org
   // will accept. A second door here is the same bug wearing a different coat.
@@ -381,11 +387,11 @@ t('the card offers exactly one door, and it is the instance one', () => {
     InstanceSignUp({ org: { slug: 'academy', id: 1 }, kuployName: 'gokagny.com' })
   )
 
-  const doors = html.match(/<(?:a|button)[\s>]/g) ?? []
+  const doors = countDoors(html)
   assert.equal(
-    doors.length,
+    doors,
     1,
-    `the card offers ${doors.length} ways in, not 1: ${JSON.stringify(doors)}\n${html}`
+    `the card offers ${doors} ways in, not 1:\n${html}`
   )
 
   // And the one door is the instance's. `kuploy_continue_with` is the only key
@@ -398,6 +404,35 @@ t('the card offers exactly one door, and it is the instance one', () => {
     !/google|facebook|github|apple/i.test(html),
     `the card mentions a social provider: ${html}`
   )
+})
+
+t('the door census counts both spellings, and only doors', () => {
+  // `countDoors` is fed strings here rather than the card, because the card has
+  // exactly one door and one example cannot show which halves of a regex are
+  // doing work. Narrowing it to `/<(?:button)[\s>]/` left every card row green.
+  assert.equal(countDoors('<button>x</button>'), 1, 'a button is a door')
+  assert.equal(countDoors('<a href="/login">x</a>'), 1, 'an anchor is a door')
+  assert.equal(countDoors('<a>x</a>'), 1, 'an anchor with no attributes is a door')
+  assert.equal(countDoors('<button>a</button><a>b</a>'), 2, 'two doors are two')
+
+  // And the `[\s>]` is why this is not `/<a/`: without it every tag starting
+  // with "a" or "button" counts, and the card's own markup would inflate.
+  assert.equal(countDoors('<article>x</article>'), 0, '<article> is not a door')
+  assert.equal(countDoors('<aside><abbr>x</abbr></aside>'), 0, 'nor <aside> or <abbr>')
+})
+
+t('the Link stub is what puts a door in the HTML', () => {
+  // The census can only count what rendering emits, so `loadCard`'s
+  // `next/link` stub is load-bearing: as `({ children }) => children` a
+  // `<Link>` door leaves no `<a>` behind and the census is blind to it again.
+  // That blindness is the hole this PR closes, and until this row nothing
+  // stopped someone simplifying the stub and re-opening it on a green suite.
+  // Read out of the same map `loadCard` passes, so changing the entry inline
+  // is caught too -- not only changing a constant this row happens to name.
+  const linkStub = cardStubs()['next/link']
+  const html = renderToStaticMarkup(linkStub({ href: '/login', children: 'use a password instead' }))
+  assert.match(html, /<a[\s>]/, `the Link stub emits no anchor: ${html}`)
+  assert.equal(countDoors(html), 1, `the Link stub emits no door: ${html}`)
 })
 
 // ── the one line that turns the whole fix on ─────────────────────────────────
