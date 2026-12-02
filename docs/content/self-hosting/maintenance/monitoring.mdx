@@ -59,18 +59,20 @@ counted, so LearnHouse turns people away instead of letting everyone through:
 
 - On **password reset**, people see **"Service temporarily unavailable. Please
   try again in a minute."**
-- On **sign-in**, people see a generic **"Login failed"**, and on **sign-up**
-  **"Something went wrong"**. Neither page reads this kind of refusal yet, so on
-  sign-in the wording is the same one a wrong password gives. Someone telling
-  you sign-in or sign-up is broken during a Redis outage is seeing this.
+- On **sign-in**, people see **"Login failed"**, and on **sign-up**
+  **"Something went wrong"**. Neither page reads this kind of refusal yet.
+  "Login failed" is a useful hint, because a wrong password says **"Incorrect
+  Email or password"** instead — but it is only a hint, since any other error
+  the page cannot read reads "Login failed" too. Someone telling you sign-in or
+  sign-up is broken during a Redis outage is seeing this.
 - The API does send a one-minute retry hint with every one of these refusals.
   The sign-in page never receives it — the proxy in front of it forwards only
   the content type — and the sign-up page receives it and ignores it. So do not
   expect a client to back off on its own.
 - The log carries one line per refusal, beginning `Rate limiter store
   unavailable`, naming the limit it was checking and the error Redis gave. Grep
-  for that line to tell this apart from an application error — on sign-in it is
-  the only way to tell.
+  for that line to tell this apart from an application error. On sign-in it is
+  the proof; the wording on screen is only the hint.
 
 If you see those, check Redis first with `learnhouse health`. Sign-in starts
 working again on its own once Redis answers — nothing needs restarting.
