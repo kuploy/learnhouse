@@ -20,6 +20,7 @@ import AuthLayout from '@components/Auth/AuthLayout'
 import { useLHAnalytics, AnalyticsEvent } from '@services/analytics'
 import SignInRefusalBar from '@components/Auth/SignInRefusalBar'
 import { parseSignInError, type AuthError } from '@services/auth/authErrors'
+import { isInstanceTheSignIn } from '@services/auth/kuploy'
 
 interface LoginClientProps {
   org: any
@@ -62,7 +63,9 @@ const LoginClient = (props: LoginClientProps) => {
   // instance and an Academy password they once set still opens the courses.
   // So the form is still reachable, one click away, for anyone who has one.
   const [showPasswordForm, setShowPasswordForm] = useState(false)
-  const instanceIsTheSignIn = kuployName !== null
+  // FORK (kuploy-learnhouse#96): asked of `services/auth/kuploy.ts`, not
+  // worked out here, so `/signup` cannot answer it differently.
+  const instanceIsTheSignIn = isInstanceTheSignIn(kuployName)
   const passwordFormShown = !instanceIsTheSignIn || showPasswordForm
 
   const handleKuploySignIn = () => {
@@ -381,7 +384,15 @@ const LoginClient = (props: LoginClientProps) => {
           </div>
 
           {/* FORK (kuploy-cloud#1443): no sign-up link when the instance is the
-              sign-in. `/signup` itself sends people back here (kuploy-learnhouse#29). */}
+              sign-in. Her account already lives on the operator's instance, so
+              there is nothing here for her to sign up for.
+
+              FORK (kuploy-learnhouse#97): that is the reason. This used to say
+              `/signup` sends people back here, and it does not: #84 replaced
+              that redirect with a form, and the only `router.replace` left in
+              the sign-up folder sends a member who is already in to their org
+              home. The hiding is right; the old reason would have let the next
+              reader keep it for something that stopped being true. */}
           {!instanceIsTheSignIn && (
           <p className="text-center text-gray-600 mt-6">
             {t('auth.no_account')}{' '}

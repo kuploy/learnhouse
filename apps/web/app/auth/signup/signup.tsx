@@ -19,6 +19,7 @@ import FormLayout, {
   Input,
 } from '@components/Objects/StyledElements/Form/Form'
 import * as Form from '@radix-ui/react-form'
+import { isInstanceTheSignIn } from '@services/auth/kuploy'
 
 interface SignUpClientProps {
   org: any
@@ -44,10 +45,11 @@ function SignUpClient(props: SignUpClientProps) {
   const inviteCode = useSearchParams().get('inviteCode') || ''
   // FORK (kuploy-learnhouse#29): read during render, not in an effect, so an
   // invite-only org is never 'open' for the one render that would redirect it.
-  // FORK (kuploy-learnhouse#92): derived exactly as `/login` derives it
-  // (`app/auth/login/login.tsx:65`), so the two pages cannot disagree about
-  // which doors to show.
-  const instanceIsTheSignIn = (props.kuployName ?? null) !== null
+  // FORK (kuploy-learnhouse#96): asked of `services/auth/kuploy.ts`, the same
+  // call `/login` makes, so the two pages cannot answer it differently. #92
+  // derived it here instead, in its own spelling, and nothing failed when the
+  // two spellings drifted.
+  const instanceIsTheSignIn = isInstanceTheSignIn(props.kuployName)
   const config = props.org?.config?.config
   const joinMethod =
     (config?.config_version?.startsWith('2')
