@@ -1,0 +1,34 @@
+# `tests-node` — behaviour pins for the auth front door
+
+The repo's own suite is `bun test tests`. These run under plain Node
+(`npm run test:node`), because `bun` is not installed on the machine this was
+written on, and a pin you cannot make fail is not a pin. `load-tsx.mjs`
+transpiles the real `.ts`/`.tsx` sources and renders the real components, so
+no row greps source text for a string.
+
+## What was verified for #83, #84, #85, #87
+
+25 rows green. Then seven faults were planted one at a time, the suite run,
+and the file reverted — baseline 25 pass / 0 fail before and after each.
+
+| planted fault | rows red |
+|---|---|
+| `authErrors`: drop the string-`detail` branch | 1 |
+| proxy: stop forwarding `Retry-After` | 1 |
+| `verifyEmail`: claim a session always came back | 3 |
+| `verify-email`: go to `/` whatever the API said | 3 |
+| `verify-email`: show the old "you are signed in" wording | 1 |
+| `SignInRefusalBar`: generic line for every refusal | 4 |
+| `SignInRefusalBar`: ignore the sentence the API sent | 3 |
+| CONTROL: reorder two keys in `locales/fr.json` | 0 — stayed green |
+
+The sixth one is why the suite grew. The first pass left it alive: dropping the
+worded-code exclusion made the bar render its worded line **and** the generic
+one beside it, and every row only looked for its own key. Each worded row now
+also counts the sentences on screen, which must be one.
+
+## What could not be run here
+
+`bun test tests` (no bun) and `tsc --noEmit` (the worktree has no
+`node_modules`, and a symlinked tree has produced thousands of false errors
+before). Types are unchecked.
