@@ -364,31 +364,39 @@ t('the button signs in at the instance and says which org is being joined', () =
 
 t('the card offers exactly one door, and it is the instance one', () => {
   // The point of this issue is that a learner is offered only what the org
-  // will accept. A second button here -- a Google one, say, as the open form
-  // still carries -- is the same bug wearing a different coat, and every
-  // other row in this file passes with one sitting beside the instance
-  // button. login.tsx:358 hides Google when the instance is the sign-in; this
-  // row is what keeps the sign-up card from drifting the other way.
+  // will accept. A second door here is the same bug wearing a different coat.
+  //
+  // Counted in the RENDERED HTML, not by walking the element tree. Walking the
+  // tree cannot see a door written as `<Link>`: a stubbed `Link` is an element
+  // whose type is the stub function, so a census matching `button` and `a`
+  // skips it, and `<Link href="/login">use a password instead</Link>` sits in
+  // the card unnoticed. That one is the harmful door -- it lands a learner on
+  // `/login`'s password form, which this org's switch refuses
+  // (`apps/api/src/services/auth/kuploy.py:135`) -- and it is the one thing the
+  // comment at signup.tsx:143-146 says the card deliberately does not have.
+  // Rendering collapses every spelling to the same `<a>` or `<button>`, which
+  // is also what makes loadCard's `next/link` stub load-bearing.
   const { InstanceSignUp } = loadCard()
-  const el = InstanceSignUp({ org: { slug: 'academy', id: 1 }, kuployName: 'gokagny.com' })
+  const html = renderToStaticMarkup(
+    InstanceSignUp({ org: { slug: 'academy', id: 1 }, kuployName: 'gokagny.com' })
+  )
 
-  const doors = findAllIn(el, (n) => n.type === 'button' || n.type === 'a')
+  const doors = html.match(/<(?:a|button)[\s>]/g) ?? []
   assert.equal(
     doors.length,
     1,
-    `the card offers ${doors.length} ways in, not 1: ${JSON.stringify(doors.map((d) => d.type))}`
+    `the card offers ${doors.length} ways in, not 1: ${JSON.stringify(doors)}\n${html}`
   )
 
-  // And the one door is the instance's, not a social provider wearing its
-  // place. `kuploy_continue_with` is the only key that names the operator.
-  const text = JSON.stringify(doors[0].props)
+  // And the one door is the instance's. `kuploy_continue_with` is the only key
+  // that names the operator; the stub renders a key as its own name.
   assert.ok(
-    text.includes('auth.kuploy_continue_with'),
-    `the one door is not the instance button: ${text}`
+    html.includes('auth.kuploy_continue_with'),
+    `the one door is not the instance button: ${html}`
   )
   assert.ok(
-    !/google|facebook|github|apple/i.test(JSON.stringify(el)),
-    'the card mentions a social provider'
+    !/google|facebook|github|apple/i.test(html),
+    `the card mentions a social provider: ${html}`
   )
 })
 
@@ -410,15 +418,6 @@ const findIn = (node, hit) => {
   return findIn(node.props?.children, hit)
 }
 const findButton = (el) => findIn(el, (n) => n.type === 'button')
-const findAllIn = (node, hit, out = []) => {
-  if (!node || typeof node !== 'object') return out
-  if (Array.isArray(node)) {
-    for (const child of node) findAllIn(child, hit, out)
-    return out
-  }
-  if (hit(node)) out.push(node)
-  return findAllIn(node.props?.children, hit, out)
-}
 
 const INSTANCE_ENV = {
   LEARNHOUSE_KUPLOY_CLIENT_ID: 'academy',
