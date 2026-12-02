@@ -108,12 +108,22 @@ restarting.
 
 **Redis itself** — anything else the line can say, for example
 `ConnectionError`, `TimeoutError`, `BusyLoadingError`, `AuthenticationError`,
-`OutOfMemoryError` or `ReadOnlyError`. Check Redis with `learnhouse health`.
-Every limit comes back by itself the moment Redis answers normally again, and
-nothing needs restarting — but **do not assume it will get there on its own**.
-A restart or a slow moment recovers; a wrong password, a full instance or a
-replica that will not accept writes waits for you. The class in the log line
-says which, and `learnhouse health` will tell you Redis is unhappy either way.
+`OutOfMemoryError` or `ReadOnlyError`. Every limit comes back by itself the
+moment Redis answers normally again, and nothing needs restarting — but **do not
+assume it will get there on its own**. A restart or a slow moment recovers; a
+wrong password, a full instance or a replica that will not accept writes waits
+for you.
+
+**The class in the log line is what tells you, not the health check.**
+`learnhouse health` only pings Redis, so a full instance or a read-only replica
+answers it normally and the Redis line comes back green while every limit keeps
+refusing. It is the right check for "is Redis up at all" and blind to the rest.
+To confirm the two that wait for you:
+
+```
+redis-cli INFO memory       # used_memory against maxmemory
+redis-cli INFO replication  # role should be master
+```
 
 ## Monitoring Recommendations
 
