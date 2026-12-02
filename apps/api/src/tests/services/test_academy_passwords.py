@@ -453,3 +453,134 @@ class TestTheConfigVersionDefault:
         )
         await db.commit()
         assert await org_allows_academy_passwords(org.id, db) is True
+
+
+class TestTheMintsCarryTheMarker:
+    """The refresh gate is only as good as what the doors stamp.
+
+    Without these, dropping `amr` from a mint is invisible: the session simply
+    becomes unmarked, and unmarked means "password", so an SSO or magic-link
+    session would be refused the first time an org turns passwords off. That is
+    the regression the marker was invented to avoid, so each mint is pinned at
+    the mint.
+    """
+
+    def _amr(self, token):
+        import jwt as _jwt
+
+        from src.security.auth import ALGORITHM, SECRET_KEY
+
+        return _jwt.decode(
+            token, SECRET_KEY, algorithms=[ALGORITHM],
+            options={"verify_exp": False},
+        ).get("amr")
+
+    @pytest.mark.asyncio
+    async def test_the_instance_sso_door_stamps_sso(
+        self, db, org, mock_request, instance_is_the_sign_in
+    ):
+        """Drives `/oauth` itself, so the stamp is read off the real mint."""
+        from src.routers.auth import ThirdPartyLogin, third_party_login
+
+        member = await _member(db, org)
+        captured = {}
+
+        def _capture(response, access, refresh_token, request):
+            captured["access"] = access
+            captured["refresh"] = refresh_token
+
+        with patch(
+            "src.routers.auth.set_auth_cookies", side_effect=_capture
+        ), patch(
+            "src.routers.auth.signWithKuploy",
+            new_callable=AsyncMock,
+            return_value=member,
+        ):
+            body = await third_party_login(
+                request=mock_request,
+                response=Response(),
+                body=ThirdPartyLogin(provider="kuploy", id_token="t"),
+                db_session=db,
+                current_user=SimpleNamespace(id=0),
+            )
+
+        assert self._amr(body["tokens"]["access_token"]) == AMR_SSO
+        assert self._amr(body["tokens"]["refresh_token"]) == AMR_SSO
+
+    @pytest.mark.asyncio
+    async def test_the_password_door_stamps_password(
+        self, db, org, mock_request, instance_is_the_sign_in
+    ):
+        from src.routers.auth import login
+
+        await _config(db, org, allow=True)
+        await _member(db, org)
+        with patch(
+            "src.routers.auth.check_login_rate_limit", return_value=(True, 0)
+        ), patch("src.routers.auth.set_auth_cookies"), patch(
+            "src.routers.auth.update_login_info", new_callable=AsyncMock
+        ), patch("src.routers.auth.get_deployment_mode", return_value="oss"):
+            body = await login(
+                request=mock_request,
+                response=Response(),
+                username="trainee@test.com",
+                password=PASSWORD,
+                db_session=db,
+            )
+        assert self._amr(body["tokens"]["access_token"]) == AMR_PASSWORD
+        assert self._amr(body["tokens"]["refresh_token"]) == AMR_PASSWORD
+
+    @pytest.mark.asyncio
+    async def test_the_magic_link_door_stamps_magic_link(self):
+        """Reads the `data` the mint was CALLED with.
+
+        The magic-link path mints from `consume_magic_link_token`, whose own
+        tests already stub `create_access_token`, so the token itself never
+        exists here. Asserting the call's payload is what pins the stamp --
+        drop it from the mint and this row reds.
+        """
+        from unittest.mock import MagicMock
+
+        from src.services.admin.admin import consume_magic_link_token
+
+        payload = {
+            "sub": "someone@test.com",
+            "purpose": "magic_link",
+            "org_id": 1,
+            "redirect_to": "/dashboard",
+            "jti": "stamp-jti",
+        }
+        user_row = MagicMock(id=99, email=payload["sub"])
+        rows = [user_row, MagicMock()]
+        scalars = MagicMock()
+        scalars.first.side_effect = lambda: rows.pop(0)
+        execute_result = MagicMock()
+        execute_result.scalars.return_value = scalars
+        db_mock = AsyncMock()
+        db_mock.execute.return_value = execute_result
+
+        redis_client = MagicMock()
+        redis_client.set.return_value = True
+        fake_cfg = MagicMock()
+        fake_cfg.redis_config.redis_connection_string = "redis://fake"
+
+        with patch(
+            "src.security.auth.decode_jwt", return_value=payload
+        ), patch(
+            "src.services.admin.admin._validate_magic_link_redirect",
+            return_value="/dashboard",
+        ), patch(
+            "src.services.admin.admin.create_access_token",
+            return_value="a",
+        ) as mk_access, patch(
+            "src.services.admin.admin.create_refresh_token",
+            return_value="r",
+        ) as mk_refresh, patch(
+            "redis.Redis.from_url", return_value=redis_client
+        ), patch(
+            "config.config.get_learnhouse_config", return_value=fake_cfg
+        ):
+            await consume_magic_link_token(token="t", db_session=db_mock)
+
+        assert mk_access.call_args.kwargs["data"]["amr"] == AMR_MAGIC_LINK
+        assert mk_refresh.call_args.kwargs["data"]["amr"] == AMR_MAGIC_LINK
