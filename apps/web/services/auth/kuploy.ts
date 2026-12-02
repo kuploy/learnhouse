@@ -70,6 +70,12 @@ export function resolveKuploySignIn(): KuploySignIn {
  * was handed a password field by default, so a default that shows the field
  * is the bug, not a fallback.
  *
+ * ONE DELIBERATE DIFFERENCE FROM THE PYTHON, and the only one. It ends
+ * `bool(...)`, so `"yes"` and `1` stored in that column are a yes there; this
+ * reads `=== true`, so they are a no here. That is the strict direction and
+ * it is the one this issue wants: a value nobody meant as a yes must not
+ * hand a learner a password field. Do not "fix" this to match.
+ *
  * Nothing is cached here. The caller reads the org fresh on each render
  * (`app/auth/signup/page.tsx` passes `null` for Next's fetch options), so an
  * operator turning the switch back on restores the password path with no

@@ -98,7 +98,10 @@ function SignUpClient(props: SignUpClientProps) {
 export const instanceCallbackUrl = (pathname: string, search: string) =>
   search ? `${pathname}?${search}` : pathname
 
-const InstanceSignUp = ({ org, kuployName }: { org: any; kuployName: string | null }) => {
+// Exported only so a test can call the button's handler. The markup says
+// which words the card shows; it cannot say where the button goes, and
+// `signIn('google', ...)` or a dropped org cookie looks identical in it.
+export const InstanceSignUp = ({ org, kuployName }: { org: any; kuployName: string | null }) => {
   const { t } = useTranslation()
   const { signIn } = useAuth()
   const pathname = usePathname()

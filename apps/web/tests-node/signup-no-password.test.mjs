@@ -21,7 +21,7 @@ import assert from 'node:assert/strict'
 
 import { load, React, renderToStaticMarkup, i18nStub, iconStub } from './load-tsx.mjs'
 
-const TESTS_WRITTEN = 19
+const TESTS_WRITTEN = 25
 let ran = 0
 const t = (name, fn) => {
   ran += 1
@@ -122,19 +122,18 @@ const orgForJoin = (joinMethod) => ({
 })
 
 /** Render the real client page as a signed-out visitor sees it. */
-function signUpMarkup({ joinMethod = 'open', inviteCode = '', ...props }) {
+function signUpMarkup({ joinMethod = 'open', inviteCode = '', session = { status: 'unauthenticated', data: null }, ...props }) {
   const SignUpClient = load('app/auth/signup/signup.tsx', {
     'react-i18next': i18nStub,
     'lucide-react': iconStub,
     'next/navigation': {
       useRouter: () => ({ replace: () => {}, push: () => {} }),
+      useParams: () => ({ orgslug: 'academy' }),
       usePathname: () => '/signup',
       useSearchParams: () => new URLSearchParams(inviteCode ? { inviteCode } : {}),
     },
     'next/link': ({ children, ...rest }) => React.createElement('a', rest, children),
-    '@components/Contexts/LHSessionContext': {
-      useLHSession: () => ({ status: 'unauthenticated', data: null }),
-    },
+    '@components/Contexts/LHSessionContext': { useLHSession: () => session },
     '@components/Contexts/OrgContext': { useOrg: () => orgForJoin(joinMethod) },
     '@components/Contexts/AuthContext': { useAuth: () => ({ signIn: () => {} }), signIn: () => {} },
     '@components/Auth/AuthLayout': ({ children }) => React.createElement('div', null, children),
@@ -251,4 +250,203 @@ t('every query parameter survives, not just the invite code', () => {
     instanceCallbackUrl('/signup', 'inviteCode=ABC123&lang=fr'),
     '/signup?inviteCode=ABC123&lang=fr'
   )
+})
+
+t('the password path is never the default on the INVITE path either', () => {
+  // The open path had this row already. The invite path is the one the body
+  // says nothing used to guard, so it is the one that needs it most: a
+  // `!allowed` relaxed to `allowed === false` here hands an invited learner
+  // the password field again, and the open path's row stays green.
+  for (const absent of [undefined, null, '']) {
+    const html = signUpMarkup({
+      joinMethod: 'inviteOnly',
+      inviteCode: 'ABC123',
+      passwordsAllowed: absent,
+      kuployName: 'gokagny.com',
+    })
+    assert.equal(
+      passwordBoxes(html),
+      0,
+      `an invited learner with passwordsAllowed=${String(absent)} was drawn a password field`
+    )
+  }
+})
+
+t('a signed-in member following an invite still gets the join screen, not the card', () => {
+  // Putting the instance card first would meet this issue's letter -- no
+  // password field -- and strand a member who is already signed in on a
+  // sign-in button instead of the one screen that joins them.
+  const html = signUpMarkup({
+    joinMethod: 'inviteOnly',
+    inviteCode: 'ABC123',
+    session: { status: 'authenticated', data: { user: { username: 'ama', email: 'ama@example.test' } } },
+    passwordsAllowed: false,
+    kuployName: 'gokagny.com',
+  })
+  assert.equal(passwordBoxes(html), 0, html)
+  assert.ok(
+    !html.includes('auth.kuploy_continue_with(name=gokagny.com)'),
+    'a signed-in member was shown the sign-in button instead of the join screen'
+  )
+})
+
+// ── where the button actually goes ───────────────────────────────────────────
+
+t('the button signs in at the instance and says which org is being joined', () => {
+  // The markup carries the card\'s words, not its destination. Without this
+  // row, `signIn("google", ...)` and dropping the org cookies both render
+  // identically -- and the cookies are what tell the callback which org to
+  // join, so an invited learner would come back signed in and joined to
+  // nothing.
+  const calls = []
+  const cookies = []
+  const { InstanceSignUp } = load('app/auth/signup/signup.tsx', {
+    'react-i18next': i18nStub,
+    'lucide-react': iconStub,
+    'next/navigation': {
+      useRouter: () => ({}),
+      usePathname: () => '/signup',
+      useSearchParams: () => new URLSearchParams({ inviteCode: 'ABC123' }),
+    },
+    'next/link': ({ children }) => children,
+    '@components/Contexts/LHSessionContext': { useLHSession: () => ({ status: 'unauthenticated' }) },
+    '@components/Contexts/OrgContext': { useOrg: () => null },
+    '@components/Contexts/AuthContext': {
+      useAuth: () => ({ signIn: (...args) => calls.push(args) }),
+      signIn: () => {},
+    },
+    '@services/config/config': {
+      getLEARNHOUSE_TOP_DOMAIN_VAL: () => 'kagny.test',
+      getUriWithOrg: (_slug, p) => p,
+    },
+    '@components/Auth/AuthLayout': ({ children }) => children,
+    '@services/analytics': { useLHAnalytics: () => ({ track: () => {} }), AnalyticsEvent: new Proxy({}, { get: (_t, k) => k }) },
+    '@services/auth/auth': { signup: () => {}, signUpWithInviteCode: () => {} },
+    '@services/organizations/invites': { validateInviteCode: () => {} },
+    '@services/organizations/orgs': { joinOrg: () => {} },
+  })
+
+  const savedDoc = globalThis.document
+  const savedWin = globalThis.window
+  globalThis.window = { location: { protocol: 'https:' } }
+  globalThis.document = { set cookie(v) { cookies.push(v) }, get cookie() { return cookies.join('; ') } }
+  try {
+    const el = InstanceSignUp({ org: ORG, kuployName: 'gokagny.com' })
+    const button = findButton(el)
+    assert.ok(button, 'the card drew no button')
+    button.props.onClick()
+  } finally {
+    globalThis.document = savedDoc
+    globalThis.window = savedWin
+  }
+
+  assert.deepEqual(calls, [['kuploy', { callbackUrl: '/signup?inviteCode=ABC123' }]])
+  assert.ok(
+    cookies.some((c) => c.startsWith(`LH_oauth_orgslug=${ORG.slug};`)),
+    `the org slug cookie was not written: ${JSON.stringify(cookies)}`
+  )
+  assert.ok(
+    cookies.some((c) => c.startsWith(`LH_oauth_org_id=${ORG.id};`)),
+    `the org id cookie was not written: ${JSON.stringify(cookies)}`
+  )
+  assert.ok(
+    cookies.every((c) => c.includes('; domain=.kagny.test')),
+    `the cookies are not readable on the instance subdomain: ${JSON.stringify(cookies)}`
+  )
+})
+
+// ── the one line that turns the whole fix on ─────────────────────────────────
+
+/** Stands in for the client form, so a row can read the props it was handed. */
+const SignUpMarker = () => null
+
+const findIn = (node, hit) => {
+  if (!node || typeof node !== 'object') return null
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findIn(child, hit)
+      if (found) return found
+    }
+    return null
+  }
+  if (hit(node)) return node
+  return findIn(node.props?.children, hit)
+}
+const findButton = (el) => findIn(el, (n) => n.type === 'button')
+
+const INSTANCE_ENV = {
+  LEARNHOUSE_KUPLOY_CLIENT_ID: 'academy',
+  LEARNHOUSE_KUPLOY_CLIENT_SECRET: 'shh',
+  LEARNHOUSE_KUPLOY_ISSUER: 'https://gokagny.com',
+  LEARNHOUSE_KUPLOY_SITE_NAME: 'gokagny.com',
+}
+
+/** Run the real server component and report what it handed the form. */
+async function signUpPageHandsDown(org) {
+  const saved = {}
+  for (const [k, v] of Object.entries(INSTANCE_ENV)) {
+    saved[k] = process.env[k]
+    process.env[k] = v
+  }
+  let fetchOptions = 'getOrganizationContextInfo was never called'
+  try {
+    const SignUp = load('app/auth/signup/page.tsx', {
+      './signup': SignUpMarker,
+      next: {},
+      '@services/org/orgResolution': { getOrgSlug: async () => 'academy' },
+      '@services/organizations/orgs': {
+        getOrganizationContextInfo: async (_slug, options) => {
+          fetchOptions = options
+          return org
+        },
+      },
+      '@components/Objects/Loaders/PageLoading': () => null,
+      '@components/Objects/StyledElements/Error/OrgNotFound': () => null,
+    }).default
+
+    const el = await SignUp()
+    const form = findIn(el, (n) => n.type === SignUpMarker)
+    return { props: form?.props ?? null, fetchOptions }
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+  }
+}
+
+/** An org that is joinable, and whose switch says what the argument says. */
+const orgJoinable = (allowed) => ({
+  ...ORG,
+  config: {
+    config: {
+      config_version: '2.0',
+      admin_toggles: { members: { signup_mode: 'open', allow_academy_passwords: allowed } },
+    },
+  },
+})
+
+t('the page asks the org and hands the answer down: a no stays a no', async () => {
+  // The resolver is pinned on its own and the form is pinned on its own. This
+  // is the expression that joins them, and it is the literal subject of #84:
+  // replace it with `true` and an org that refuses passwords is handed one.
+  const { props } = await signUpPageHandsDown(orgJoinable(false))
+  assert.ok(props, 'the page never rendered the sign-up form')
+  assert.equal(props.passwordsAllowed, false, 'an org whose switch is off was handed a password path')
+  assert.equal(props.kuployName, 'gokagny.com', 'the card has no site name to put on its button')
+})
+
+t('the page asks the org and hands the answer down: a yes stays a yes', async () => {
+  // The other direction, so that passing the wrong thing to the resolver --
+  // the org config instead of the org, or a flipped instance flag -- cannot
+  // pass by answering "no" to everything.
+  const { props } = await signUpPageHandsDown(orgJoinable(true))
+  assert.equal(props.passwordsAllowed, true, 'an org whose switch is on lost its password path')
+})
+
+t('the page reads the org fresh, so turning the switch back on needs no second change', async () => {
+  // `null` is Next\'s "do not cache this fetch". Anything else here and an
+  // operator flips the switch and waits for a cache to expire.
+  const { fetchOptions } = await signUpPageHandsDown(orgJoinable(false))
+  assert.equal(fetchOptions, null, `the switch is read through a cache: ${JSON.stringify(fetchOptions)}`)
 })
