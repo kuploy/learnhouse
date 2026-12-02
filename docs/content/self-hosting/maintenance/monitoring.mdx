@@ -60,7 +60,8 @@ they need different fixes:
 
 - **Redis is unreachable** — down, unreachable, or too slow to answer.
 - **Redis is fine but one counter is unreadable** — the key holds something
-  that is not a number. Only the people hitting that one limit are affected.
+  LearnHouse cannot count: a value that is not a number, or not even a plain
+  value. Only the people hitting that one limit are affected.
 
 Both look the same from a browser:
 
@@ -81,21 +82,34 @@ Both look the same from a browser:
   that line to tell this apart from an application error. On sign-in it is the
   proof; the wording on screen is only the hint.
 
-**The log line also tells the two causes apart**, and that is the thing to read
-first. It names the error: a connection or timeout error means Redis itself, and
-a `ValueError` means the counter. The limit's name is in the same line, so you
-know which key.
+**The log line tells the two causes apart**, and that is the thing to read
+first. A line looks like this:
 
-**If the log says a connection or timeout error**, check Redis with
+```
+Rate limiter store unavailable, refusing 'login:bob': ValueError: invalid literal for int() with base 10: b'not-a-number'
+```
+
+Read the part after the limit's name. There are two answers, and only two:
+
+**One counter is unreadable** — the line says `ValueError`, or `ResponseError`
+with `WRONGTYPE` in it. Redis is healthy and the health check will say so. Do
+not wait for this to clear: LearnHouse refuses before it writes anything, so it
+never puts an expiry on a value it did not write, and whatever did write it may
+not have either. Delete that one key. The limit's name is in the line in single
+quotes, which are not part of it, and the key has a `rate_limit:` prefix — so
+for the line above:
+
+```
+redis-cli DEL rate_limit:login:bob
+```
+
+That limit works again at once. Nothing else is affected and nothing needs
+restarting.
+
+**Redis itself** — anything else the line can say, which today means
+`ConnectionError`, `TimeoutError` or `BusyLoadingError`. Check Redis with
 `learnhouse health`. Sign-in starts working again on its own once Redis answers
-— nothing needs restarting.
-
-**If the log says a `ValueError`**, Redis is healthy and the health check will
-say so. Do not wait for this one to clear: LearnHouse refuses before it writes
-anything, so it never puts an expiry on a value it did not write, and whatever
-did write it may not have either. Delete the key the log line names —
-`redis-cli DEL rate_limit:<the name in the log>` — and that limit works again at
-once. Nothing else is affected, and nothing needs restarting.
+— nothing needs restarting either.
 
 ## Monitoring Recommendations
 
