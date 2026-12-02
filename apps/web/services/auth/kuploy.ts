@@ -52,3 +52,41 @@ export function resolveKuploySignIn(): KuploySignIn {
     siteName: process.env.LEARNHOUSE_KUPLOY_SITE_NAME || hostname,
   }
 }
+
+/**
+ * FORK (kuploy-learnhouse#84): whether this org still accepts a password, so
+ * the sign-up form can stop offering one it knows will be refused.
+ *
+ * It mirrors `org_allows_academy_passwords`
+ * (`apps/api/src/services/auth/kuploy.py:135`) and must keep mirroring it:
+ * true on an Academy with no instance sign-in wired up, where a password is
+ * all there is, and otherwise the org's own switch decides. The key lives
+ * under the section named for the config version, read exactly as
+ * `signup.tsx` already reads `signup_mode`.
+ *
+ * OFF IS THE ANSWER WHENEVER WE CANNOT SEE A YES. No org, no config, a config
+ * this build does not understand: every one of those hides the password
+ * fields rather than showing them. The bug this exists for is a learner who
+ * was handed a password field by default, so a default that shows the field
+ * is the bug, not a fallback.
+ *
+ * Nothing is cached here. The caller reads the org fresh on each render
+ * (`app/auth/signup/page.tsx` passes `null` for Next's fetch options), so an
+ * operator turning the switch back on restores the password path with no
+ * second change.
+ */
+export function orgAllowsAcademyPasswords(
+  org: any,
+  instanceIsTheSignIn: boolean
+): boolean {
+  if (!instanceIsTheSignIn) return true
+
+  const config = org?.config?.config
+  if (!config) return false
+
+  const section = String(config.config_version ?? '1.0').startsWith('2')
+    ? config.admin_toggles
+    : config.features
+
+  return section?.members?.allow_academy_passwords === true
+}
