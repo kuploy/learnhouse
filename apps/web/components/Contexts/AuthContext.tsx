@@ -15,6 +15,7 @@ import {
 } from '@services/config/config'
 import { isSubdomainOf, isSameHost, isLocalhost as isLocalhostCheck } from '@services/utils/ts/hostUtils'
 import { AUTH_EXPIRED_EVENT, AUTH_REFRESHED_EVENT, hadSession } from '@/lib/auth/events'
+import { normalizeAuthError } from '@services/auth/authErrors'
 
 // Types matching NextAuth's session structure
 export interface Session {
@@ -529,16 +530,18 @@ export function SessionProvider({
           const data = await response.json()
 
           if (!response.ok) {
-            // Return error in same format as NextAuth
-            const errorData = data.detail || data
+            // One reader for both shapes FastAPI sends `detail` in. Asking
+            // this object for `.message` used to turn a worded 503 into
+            // "Login failed" (learnhouse#87) — see `services/auth/authErrors`.
             return {
               ok: false,
-              error: JSON.stringify({
-                code: errorData?.code || 'UNKNOWN_ERROR',
-                message: errorData?.message || 'Login failed',
-                email: errorData?.email,
-                retry_after: errorData?.retry_after,
-              }),
+              error: JSON.stringify(
+                normalizeAuthError(
+                  response.status,
+                  data,
+                  response.headers.get('retry-after')
+                )
+              ),
               url: null,
               status: response.status,
             }

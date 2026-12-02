@@ -338,7 +338,9 @@
     "invite_required": "Invite Required",
     "invite_required_desc": "An invite code is required to join {{org}}",
     "invite_code": "Invite Code",
-    "validate_invite": "Validate Invite"
+    "validate_invite": "Validate Invite",
+    "service_unavailable": "Service temporarily unavailable",
+    "verified_use_site_sign_in": "Your email is verified. Sign in with this site's sign-in button — email and password are turned off here."
   },
   "validation": {
     "required": "Required",

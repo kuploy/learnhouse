@@ -328,7 +328,9 @@
     "invite_required": "Vyžaduje sa pozvánka",
     "invite_required_desc": "Na pridanie sa do {{org}} je potrebný pozývací kód",
     "invite_code": "Pozývací kód",
-    "validate_invite": "Overiť pozvánku"
+    "validate_invite": "Overiť pozvánku",
+    "service_unavailable": "Služba je momentálne nedostupná",
+    "verified_use_site_sign_in": "Váš e-mail je overený. Prihláste sa tlačidlom prihlásenia tejto stránky — e-mail a heslo sú tu vypnuté."
   },
   "validation": {
     "required": "Povinné",

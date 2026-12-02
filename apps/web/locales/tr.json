@@ -357,7 +357,9 @@
     "verify_email_title": "E-postanızı Doğrulayın",
     "verifying_email": "E-posta adresiniz doğrulanıyor...",
     "error_generic": "Bir şeyler ters gitti. Lütfen tekrar deneyin.",
-    "sign_in": "Giriş Yap"
+    "sign_in": "Giriş Yap",
+    "service_unavailable": "Hizmet geçici olarak kullanılamıyor",
+    "verified_use_site_sign_in": "E-postanız doğrulandı. Bu sitenin oturum açma düğmesiyle giriş yapın — e-posta ve şifre burada kapalı."
   },
   "validation": {
     "required": "Gerekli",

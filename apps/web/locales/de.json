@@ -334,7 +334,9 @@
     "email_verification_required": "E-Mail-Verifizierung erforderlich",
     "email_verification_required_join": "Bitte verifizieren Sie Ihre E-Mail-Adresse, bevor Sie einer Organisation beitreten. Überprüfen Sie Ihren Posteingang für die Verifizierungs-E-Mail.",
     "error_generic": "Etwas ist schiefgelaufen. Bitte versuchen Sie es erneut.",
-    "sign_in": "Anmelden"
+    "sign_in": "Anmelden",
+    "service_unavailable": "Dienst zurzeit nicht verfügbar",
+    "verified_use_site_sign_in": "Ihre E-Mail ist bestätigt. Melden Sie sich mit der Anmelde-Schaltfläche dieser Website an – E-Mail und Passwort sind hier deaktiviert."
   },
   "validation": {
     "required": "Erforderlich",

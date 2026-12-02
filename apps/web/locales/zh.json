@@ -334,7 +334,9 @@
     "sso_error": "SSO 认证失败。请重试。",
     "try_again_in": "{{minutes}}分钟后重试",
     "error_generic": "出现问题，请重试。",
-    "sign_in": "登录"
+    "sign_in": "登录",
+    "service_unavailable": "服务暂时不可用",
+    "verified_use_site_sign_in": "您的邮箱已验证。请使用本站的登录按钮登录——此处已关闭邮箱与密码登录。"
   },
   "verify_email": {
     "title": "邮箱验证",

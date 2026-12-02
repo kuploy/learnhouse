@@ -333,7 +333,9 @@
     "invite_required": "دعوت نامه الزامی است",
     "invite_required_desc": "برای پیوستن به {{org}} کد دعوت الزامی است",
     "invite_code": "کد دعوت",
-    "validate_invite": "تأیید دعوت"
+    "validate_invite": "تأیید دعوت",
+    "service_unavailable": "سرویس موقتاً در دسترس نیست",
+    "verified_use_site_sign_in": "ایمیل شما تأیید شد. با دکمه ورود این سایت وارد شوید — ایمیل و گذرواژه در اینجا غیرفعال است."
   },
   "validation": {
     "required": "الزامی",

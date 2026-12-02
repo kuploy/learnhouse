@@ -328,7 +328,9 @@
     },
     "sso_error": "SSO-authenticatie mislukt. Probeer het opnieuw.",
     "error_generic": "Er is iets misgegaan. Probeer het opnieuw.",
-    "sign_in": "Inloggen"
+    "sign_in": "Inloggen",
+    "service_unavailable": "Service tijdelijk niet beschikbaar",
+    "verified_use_site_sign_in": "Je e-mail is bevestigd. Meld je aan met de aanmeldknop van deze site — e-mail en wachtwoord zijn hier uitgeschakeld."
   },
   "validation": {
     "required": "Verplicht",

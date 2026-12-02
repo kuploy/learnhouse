@@ -341,7 +341,9 @@
     "verify_email_title": "Zweryfikuj e-mail",
     "verifying_email": "Weryfikacja adresu e-mail...",
     "error_generic": "Coś poszło nie tak. Spróbuj ponownie.",
-    "sign_in": "Zaloguj się"
+    "sign_in": "Zaloguj się",
+    "service_unavailable": "Usługa chwilowo niedostępna",
+    "verified_use_site_sign_in": "Twój e-mail został potwierdzony. Zaloguj się przyciskiem logowania tej witryny — e-mail i hasło są tu wyłączone."
   },
   "verify_email": {
     "title": "Weryfikacja email",
