@@ -351,7 +351,10 @@
     "verify_email_title": "Verifikasi Email Anda",
     "verifying_email": "Memverifikasi alamat email Anda...",
     "error_generic": "Terjadi kesalahan. Silakan coba lagi.",
-    "sign_in": "Masuk"
+    "sign_in": "Masuk",
+    "service_unavailable": "Layanan sementara tidak tersedia",
+    "password_sign_in_disabled": "Masuk dengan tombol masuk situs ini — email dan kata sandi dimatikan di sini.",
+    "verified_use_site_sign_in": "Email Anda terverifikasi. Masuk dengan tombol masuk situs ini — email dan kata sandi dimatikan di sini."
   },
   "validation": {
     "required": "Wajib isi",

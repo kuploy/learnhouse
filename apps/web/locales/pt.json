@@ -328,7 +328,10 @@
     "sso_error": "Falha na autenticação SSO. Tente novamente.",
     "try_again_in": "tente novamente em {{minutes}} min",
     "error_generic": "Algo deu errado. Por favor, tente novamente.",
-    "sign_in": "Entrar"
+    "sign_in": "Entrar",
+    "service_unavailable": "Serviço temporariamente indisponível",
+    "password_sign_in_disabled": "Entre com o botão de acesso deste site — e-mail e palavra-passe estão desativados aqui.",
+    "verified_use_site_sign_in": "O seu e-mail foi verificado. Entre com o botão de acesso deste site — e-mail e palavra-passe estão desativados aqui."
   },
   "validation": {
     "required": "Obrigatório",

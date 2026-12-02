@@ -245,11 +245,19 @@ export async function signUpWithInviteCode(
 
 // Email Verification
 
+/**
+ * Confirm an email address.
+ *
+ * `signedIn` says whether a session came with it. The API withholds the
+ * tokens when the org has Academy passwords turned off, and the page has to
+ * know: it used to assume verification always signed people in and send them
+ * to the home page, where they arrived signed out (learnhouse#85).
+ */
 export async function verifyEmail(
   token: string,
   userUuid: string,
   orgUuid: string
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{ success: boolean; signedIn?: boolean; error?: string }> {
   try {
     const HeadersConfig = new Headers({ 'Content-Type': 'application/json' })
 
@@ -270,7 +278,9 @@ export async function verifyEmail(
     const data = await response.json()
 
     if (response.ok) {
-      return { success: true }
+      // The proxy mirrors the cookies only when tokens came back, so their
+      // presence is the one honest signal that a session exists.
+      return { success: true, signedIn: Boolean(data?.tokens?.access_token) }
     } else {
       return {
         success: false,

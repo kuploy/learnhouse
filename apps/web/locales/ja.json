@@ -328,7 +328,10 @@
     "login_failed": "ログインに失敗しました",
     "try_again_in": "{{minutes}}分後に再試行してください",
     "error_generic": "問題が発生しました。もう一度お試しください。",
-    "sign_in": "サインイン"
+    "sign_in": "サインイン",
+    "service_unavailable": "サービスは一時的に利用できません",
+    "password_sign_in_disabled": "このサイトのサインインボタンからサインインしてください。ここではメールとパスワードは無効です。",
+    "verified_use_site_sign_in": "メールアドレスを確認しました。このサイトのサインインボタンからサインインしてください。ここではメールとパスワードは無効です。"
   },
   "verify_email": {
     "title": "メール確認",

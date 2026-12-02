@@ -10,7 +10,8 @@
     "lint": "eslint . || true",
     "lint:fix": "eslint --fix . || true",
     "lint:strict": "eslint",
-    "test": "bun test tests"
+    "test": "bun test tests",
+    "test:node": "node --test tests-node"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.18.4",

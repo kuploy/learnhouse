@@ -202,6 +202,15 @@ async function proxyRequest(
     response.headers.set('content-type', responseContentType)
   }
 
+  // `Retry-After` is the only place a string-detail refusal carries its retry
+  // hint — a rate-limited or unavailable response words the sentence in the
+  // body and puts the number here. Dropping it left the sign-in page with
+  // nothing to show (learnhouse#87).
+  const retryAfter = backendResponse.headers.get('retry-after')
+  if (retryAfter) {
+    response.headers.set('retry-after', retryAfter)
+  }
+
   // Extract and set auth cookies if this is a token-returning endpoint
   if (backendResponse.ok && shouldExtractTokens(pathSegments) && responseData) {
     const cookieOptions = getCookieOptions(request)

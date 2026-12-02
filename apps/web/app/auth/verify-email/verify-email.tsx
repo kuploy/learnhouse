@@ -24,6 +24,9 @@ function VerifyEmailClient({ org }: VerifyEmailClientProps) {
     const [error, setError] = useState('')
     const [success, setSuccess] = useState(false)
     const [showMessage, setShowMessage] = useState(false)
+    // Verified, but no session came with it: the org has Academy passwords
+    // off and sign-in is through the site's own button (learnhouse#84, #85).
+    const [needsSiteSignIn, setNeedsSiteSignIn] = useState(false)
 
     useEffect(() => {
         const verify = async () => {
@@ -41,12 +44,18 @@ function VerifyEmailClient({ org }: VerifyEmailClientProps) {
                     track(AnalyticsEvent.EmailVerificationCompleted, { result: 'success' })
                     setSuccess(true)
                     setShowMessage(true)
-                    // Verification also signs the user in (session cookies were
-                    // set via the auth proxy). Send them straight into the app —
-                    // a full navigation lets auth bootstrap from the new cookies.
-                    setTimeout(() => {
-                        window.location.assign('/')
-                    }, 1200)
+                    if (res.signedIn) {
+                        // A session came with the verification, so the proxy has
+                        // written the cookies. A full navigation lets auth
+                        // bootstrap from them.
+                        setTimeout(() => {
+                            window.location.assign('/')
+                        }, 1200)
+                    } else {
+                        // No session. Sending them to `/` lands them signed out
+                        // with nothing on screen explaining why, which is #85.
+                        setNeedsSiteSignIn(true)
+                    }
                 } else {
                     track(AnalyticsEvent.EmailVerificationCompleted, { result: 'fail' })
                     setError(res.error || t('auth.verification_failed'))
@@ -80,7 +89,7 @@ function VerifyEmailClient({ org }: VerifyEmailClientProps) {
                                 </span>
                                 {success && (
                                     <span className="text-sm ml-2">
-                                        · <Link href="/" className="underline hover:no-underline">{t('auth.proceed_to_login')}</Link>
+                                        · <Link href={needsSiteSignIn ? '/login' : '/'} className="underline hover:no-underline">{t('auth.proceed_to_login')}</Link>
                                     </span>
                                 )}
                             </div>
@@ -147,12 +156,16 @@ function VerifyEmailClient({ org }: VerifyEmailClientProps) {
                                         </div>
                                         <div>
                                             <h2 className="font-semibold text-lg text-gray-900">{t('auth.email_verified_success')}</h2>
-                                            <p className="text-sm text-gray-500 mt-1">{t('auth.email_verified_message')}</p>
+                                            <p className="text-sm text-gray-500 mt-1">
+                                                {needsSiteSignIn
+                                                    ? t('auth.verified_use_site_sign_in')
+                                                    : t('auth.email_verified_message')}
+                                            </p>
                                         </div>
                                     </div>
                                 </div>
                                 <Link
-                                    href="/"
+                                    href={needsSiteSignIn ? '/login' : '/'}
                                     className="block w-full bg-black text-white font-semibold text-center py-2.5 rounded-lg hover:bg-gray-800 transition-colors"
                                 >
                                     {t('auth.proceed_to_login')}
