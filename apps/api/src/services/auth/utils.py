@@ -225,9 +225,9 @@ async def signWithGoogle(
             # let the thing it bounds happen.
             #
             # It fails closed, in the one shape every other caller of
-            # `check_rate_limit` fails in: a Redis outage raises out of here as
-            # a 500 rather than a 503. That is kuploy-cloud#1509, deliberately
-            # one issue for all of them rather than a second shape here.
+            # `check_rate_limit` fails in: a Redis outage refuses the sign-up,
+            # now as a 503 with `Retry-After` rather than a blank 500
+            # (kuploy-cloud#1509, fixed once in `check_rate_limit`).
             # `requested_org_id`, not `org_id`: this is the arm where the
             # invite gate cleared `org_id`, so it is `None` for everyone here
             # and charging on it would charge nobody. What the cap wants is

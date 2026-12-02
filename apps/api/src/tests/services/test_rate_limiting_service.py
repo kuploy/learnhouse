@@ -1,6 +1,8 @@
+import logging
 from unittest.mock import Mock, patch
 
 import pytest
+import redis.exceptions as redis_exceptions
 from fastapi import HTTPException
 from starlette.requests import Request
 
@@ -30,6 +32,7 @@ from src.services.security.rate_limiting import (
     get_client_ip,
     get_redis_connection,
     increment_rate_limit,
+    LIMITER_STORE_DOWN_RETRY_AFTER,
 )
 
 
@@ -612,3 +615,235 @@ def test_the_reported_figure_is_the_shortest_window_in_play():
     assert SIGNUP_THROTTLE_RETRY_AFTER == seen["window"] == 15 * 60
     # And it is shorter than the window the sign-up caps run on.
     assert SIGNUP_THROTTLE_RETRY_AFTER < 60 * 60
+
+
+class TestALimiterOutageRefusesInAShapeTheCallerCanRead:
+    """FORK (kuploy-cloud#1509): a Redis outage is a 503, not a blank 500.
+
+    The side does not change: every throttle still refuses. What is pinned here
+    is the shape of the refusal, and that it is raised in `check_rate_limit`
+    once rather than at each call site -- the test rows reach it through the
+    real callers rather than only through the function itself, because "fixed
+    in one place" is a claim about the callers, not about the function.
+    """
+
+    @staticmethod
+    def _dying(verb, error=None):
+        """A Redis double that answers every verb but `verb`, which raises."""
+        fake = Mock()
+        fake.get.return_value = b"2"
+        fake.ttl.return_value = 30
+        fake.incr.return_value = 3
+        getattr(fake, verb).side_effect = (
+            error if error is not None else redis_exceptions.ConnectionError(
+                "Error 61 connecting to redis:6379. Connection refused."
+            )
+        )
+        return fake
+
+    @pytest.mark.parametrize("verb", ["get", "ttl", "incr", "expire"])
+    def test_any_verb_on_the_counter_path_refuses_with_503(self, verb):
+        """Every Redis call is inside the `try`, not just the first.
+
+        `get` is the one an outage hits first, so a catch around that call
+        alone would look fixed. `expire` is the last and only runs on the
+        re-assert branch, which is why the double answers `incr` with 1.
+        """
+        fake = self._dying(verb)
+        fake.incr.return_value = 1  # forces the `expire` re-assert branch
+
+        with pytest.raises(HTTPException) as exc_info:
+            check_rate_limit(
+                key="login:203.0.113.9",
+                max_attempts=30,
+                window_seconds=5 * 60,
+                r=fake,
+            )
+
+        assert exc_info.value.status_code == 503
+        assert exc_info.value.headers == {"Retry-After": "60"}
+
+    def test_the_first_arrival_of_the_window_refuses_too(self):
+        """`setex` runs only when the key is absent, which is the common case.
+
+        An outage does not wait for a key to exist, so the arm that creates one
+        has to refuse as well. It is reached by a `get` that answers None,
+        which is why this row cannot ride on the parametrized one above.
+        """
+        fake = Mock()
+        fake.get.return_value = None
+        fake.ttl.return_value = -2
+        fake.setex.side_effect = redis_exceptions.ConnectionError("down")
+
+        with pytest.raises(HTTPException) as exc_info:
+            check_rate_limit(key="signup:203.0.113.9", max_attempts=10,
+                             window_seconds=60 * 60, r=fake)
+
+        assert exc_info.value.status_code == 503
+
+    def test_the_refusal_is_not_mistaken_for_a_throttle_or_a_crash(self):
+        """503 is the whole point: 429 would blame the learner, 500 tells
+        them nothing. The sentence has to be readable by someone who has never
+        heard of Redis, and it has to promise a retry, because that is what
+        `Retry-After` commits to."""
+        fake = self._dying("get")
+
+        with pytest.raises(HTTPException) as exc_info:
+            check_rate_limit(key="login:x", max_attempts=1, window_seconds=60, r=fake)
+
+        error = exc_info.value
+        assert error.status_code not in (429, 500)
+        assert error.status_code == 503
+        assert "redis" not in str(error.detail).lower()
+        assert str(error.detail).endswith(".")
+        assert int((error.headers or {})["Retry-After"]) == LIMITER_STORE_DOWN_RETRY_AFTER
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            redis_exceptions.ConnectionError("Connection refused"),
+            redis_exceptions.TimeoutError("Timeout reading from socket"),
+            redis_exceptions.BusyLoadingError("Redis is loading the dataset"),
+            redis_exceptions.ResponseError("WRONGTYPE Operation against a key"),
+        ],
+        ids=["connection", "timeout", "loading", "wrongtype"],
+    )
+    def test_every_way_the_store_can_fail_to_answer_refuses(self, error):
+        """The issue names `ConnectionError`; narrowing the catch to it would
+        pass that sentence and still hand a learner a 500 for a timeout, for a
+        Redis still loading its dataset, or for a poisoned counter key."""
+        with pytest.raises(HTTPException) as exc_info:
+            check_rate_limit(key="login:x", max_attempts=5, window_seconds=60,
+                             r=self._dying("get", error))
+
+        assert exc_info.value.status_code == 503
+
+    def test_a_failure_that_is_not_the_store_is_left_alone(self):
+        """The catch must not become a blanket. A bug in this process is not an
+        outage, and turning one into "try again in a minute" would hide it from
+        the operator and promise the learner a recovery that never comes."""
+        fake = Mock()
+        fake.get.side_effect = ValueError("not a redis failure")
+
+        with pytest.raises(ValueError):
+            check_rate_limit(key="login:x", max_attempts=5, window_seconds=60, r=fake)
+
+    def test_it_refuses_rather_than_allowing_and_counts_nothing(self):
+        """Failing closed, which #1476 cares about: the outage must not return
+        an `is_allowed` of any kind, and it must not leave a half-written
+        counter behind that would refuse a learner after Redis recovers."""
+        fake = self._dying("ttl")
+
+        with pytest.raises(HTTPException):
+            check_rate_limit(key="signup_org:7", max_attempts=30,
+                             window_seconds=60 * 60, r=fake)
+
+        fake.incr.assert_not_called()
+        fake.setex.assert_not_called()
+        fake.expire.assert_not_called()
+
+    def test_the_operator_gets_a_line_naming_the_store_and_the_key(self, caplog):
+        """The operator's half of the pain. A stack trace does not say which
+        subsystem died; this line says the store is unavailable, which key was
+        being refused, and the exception class -- so a dead Redis and a
+        poisoned key can be told apart without the crash doing it."""
+        with caplog.at_level(logging.ERROR, logger=rate_limiting.__name__):
+            with pytest.raises(HTTPException):
+                check_rate_limit(
+                    key="login:203.0.113.9",
+                    max_attempts=30,
+                    window_seconds=300,
+                    r=self._dying(
+                        "get",
+                        redis_exceptions.TimeoutError("Timeout reading from socket"),
+                    ),
+                )
+
+        assert len(caplog.records) == 1
+        message = caplog.records[0].getMessage()
+        assert "store unavailable" in message
+        assert "login:203.0.113.9" in message
+        assert "TimeoutError" in message
+        assert "Timeout reading from socket" in message
+
+    def test_a_healthy_store_logs_nothing_and_still_answers_with_a_tuple(self, caplog):
+        """The guard is silent in the normal case. A limiter that logs an error
+        on every allowed request trains the operator to ignore the line that
+        matters."""
+        fake = Mock()
+        fake.get.return_value = b"2"
+        fake.ttl.return_value = 30
+        fake.incr.return_value = 3
+
+        with caplog.at_level(logging.ERROR, logger=rate_limiting.__name__):
+            allowed, count, retry_after = check_rate_limit(
+                key="login:203.0.113.9", max_attempts=30, window_seconds=300, r=fake
+            )
+
+        assert (allowed, count, retry_after) == (True, 3, 30)
+        assert caplog.records == []
+
+    def test_a_real_throttle_is_still_a_429_not_a_503(self):
+        """The two refusals must stay apart. If the outage shape leaked into
+        the throttle path, every rate-limited sign-up would start telling the
+        caller to come back in a minute -- and `raise_signup_throttled` exists
+        precisely so the sign-up refusal says nothing that varies."""
+        fake = Mock()
+        fake.get.return_value = b"100"
+        fake.ttl.return_value = 1800
+
+        with patch(
+            "src.services.security.rate_limiting.get_redis_connection",
+            return_value=fake,
+        ):
+            with pytest.raises(HTTPException) as exc_info:
+                enforce_signup_total_rate_limit()
+
+        assert exc_info.value.status_code == 429
+        assert exc_info.value.headers == {"Retry-After": str(SIGNUP_THROTTLE_RETRY_AFTER)}
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            pytest.param(
+                lambda: check_login_rate_limit(_request(client_host="203.0.113.9")),
+                id="login",
+            ),
+            pytest.param(
+                lambda: check_email_verification_rate_limit("learner@test.com"),
+                id="verify-email",
+            ),
+            pytest.param(
+                lambda: check_password_reset_rate_limit("learner@test.com"),
+                id="password-reset",
+            ),
+            pytest.param(lambda: enforce_signup_total_rate_limit(), id="signup-total"),
+            pytest.param(lambda: enforce_signup_org_rate_limit(7), id="signup-org"),
+            pytest.param(
+                lambda: check_invite_lookup_rate_limit(
+                    _request(client_host="203.0.113.9"), 7
+                ),
+                id="invite-lookup",
+            ),
+        ],
+    )
+    def test_the_callers_inherit_the_503_without_a_catch_of_their_own(self, call):
+        """"Fixed in one place" is a claim about the call sites, so these rows
+        go through the real wrappers and the real `check_rate_limit`. The two
+        shapes are both here: the `check_*` wrappers that return a tuple for
+        their router to act on, and the `enforce_*` ones that raise. Neither
+        gets to return an allowance, and neither needs a catch of its own."""
+        fake = Mock()
+        fake.get.side_effect = redis_exceptions.ConnectionError(
+            "Error 61 connecting to redis:6379. Connection refused."
+        )
+
+        with patch(
+            "src.services.security.rate_limiting.get_redis_connection",
+            return_value=fake,
+        ):
+            with pytest.raises(HTTPException) as exc_info:
+                call()
+
+        assert exc_info.value.status_code == 503
+        assert exc_info.value.headers == {"Retry-After": "60"}

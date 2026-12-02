@@ -1988,16 +1988,19 @@ class TestGoogleSignupCap:
     ):
         """FORK (kuploy-cloud#1509 asked of #1508): ONE shape, not two.
 
-        `check_rate_limit` catches nothing (`rate_limiting.py:109-131`), so a
-        Redis outage leaves a bare `ConnectionError` to surface as a 500 at all
-        eighteen of its call sites outside the tests. That shape is wrong, and it is wrong
-        everywhere, so #1509 fixes it in one place rather than here.
+        #1509 is now fixed, and it was fixed in the one place: `check_rate_limit`
+        catches `RedisError` and raises a 503 with `Retry-After`, so every call
+        site inherits it. This row is why that was possible — the Google cap
+        lets the error through untouched and creates no account, so there was a
+        single shape to correct. Swallow or translate it here and #1509 would
+        have had to be fixed twice, once for everyone else and once for this
+        route, with this one the easy one to forget.
 
-        What this pins is that the Google cap is IN that one place: it lets the
-        error through untouched, and no account is created. Swallow it here and
-        #1509 would fix seventeen call sites while silently leaving this route
-        uncapped during an outage; translate it here and #1509 becomes two
-        fixes of two shapes.
+        The error raised below is a plain `ConnectionError` on a stub of the
+        cap itself, not a Redis failure reaching the real limiter, so this row
+        keeps pinning the pass-through and says nothing about the 503. That is
+        pinned where it is produced, in
+        `test_rate_limiting_service.py::TestALimiterOutageRefusesInAShapeTheCallerCanRead`.
         """
         with patch(
             "src.services.auth.utils.get_google_user_info",

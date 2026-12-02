@@ -51,6 +51,22 @@ learnhouse logs
 - Watch for slow queries in the application logs
 - Monitor PostgreSQL connection counts
 
+### Redis
+
+Redis holds the counters that limit how often someone can try to sign in, sign
+up or reset a password. While Redis is unreachable, those limits cannot be
+counted, so LearnHouse turns people away instead of letting everyone through:
+
+- People see **"Service temporarily unavailable. Please try again in a
+  minute."** on sign-in, sign-up and password reset, and their browser is told
+  to retry after a minute.
+- The log carries one line per refusal, beginning `Rate limiter store
+  unavailable`, naming the limit it was checking and the error Redis gave. Grep
+  for that line to tell this apart from an application error.
+
+If you see those, check Redis first with `learnhouse health`. Sign-in starts
+working again on its own once Redis answers — nothing needs restarting.
+
 ## Monitoring Recommendations
 
 For production deployments, consider setting up:
