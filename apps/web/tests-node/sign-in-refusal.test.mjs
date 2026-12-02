@@ -155,6 +155,10 @@ t('the Academy-password refusal reaches the learner in their own language', () =
   assert.ok(!html.includes(sentence), 'the API sentence is shown beside the localised one')
   assert.ok(!html.includes(GENERIC), html)
   assert.equal(sentences(html), 1, `two sentences in one bar: ${html}`)
+  // #83's Pain is that this refusal LOOKED like a wrong password, and a red
+  // bar with a warning triangle is what that looks like.
+  assert.ok(!html.includes('bg-red-500'), 'it wears the wrong-password red')
+  assert.ok(html.includes('data-icon="Shield"'), `no shield, so it reads as an error: ${html}`)
 })
 
 t('an unverified email keeps its amber bar, its resend button and the address', () => {
