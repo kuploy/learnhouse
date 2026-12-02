@@ -340,6 +340,7 @@
     "invite_code": "Invite Code",
     "validate_invite": "Validate Invite",
     "service_unavailable": "Service temporarily unavailable",
+    "password_sign_in_disabled": "Sign in with this site's sign-in button — email and password are turned off here.",
     "verified_use_site_sign_in": "Your email is verified. Sign in with this site's sign-in button — email and password are turned off here."
   },
   "validation": {

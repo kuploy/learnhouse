@@ -140,14 +140,21 @@ t('a wrong password shows the API message, not the page\'s own', () => {
   assert.ok(!html.includes(GENERIC), 'the precise refusal was replaced by the generic one, which is #83')
 })
 
-t('the Academy-password refusal reaches the learner word for word', () => {
-  // apps/api/src/routers/auth.py:446 — the sentence #58 added.
+t('the Academy-password refusal reaches the learner in their own language', () => {
+  // apps/api/src/routers/auth.py:450 words this one in English. It is the
+  // refusal the whole page is about, and the verify-email page already says
+  // the same thing in 22 languages, so this one does too (PR 90 review).
   const sentence = "Sign in with this site's account. Email and password are turned off here."
   const { html } = refusalMarkup(403, {
     detail: { code: 'PASSWORD_SIGN_IN_DISABLED', message: sentence },
   })
-  assert.ok(html.includes(sentence), 'the one refusal #58 bothered to word is not on screen')
+  assert.ok(
+    html.includes('auth.password_sign_in_disabled'),
+    `the learner is reading the API's English instead of their own language: ${html}`
+  )
+  assert.ok(!html.includes(sentence), 'the API sentence is shown beside the localised one')
   assert.ok(!html.includes(GENERIC), html)
+  assert.equal(sentences(html), 1, `two sentences in one bar: ${html}`)
 })
 
 t('an unverified email keeps its amber bar, its resend button and the address', () => {

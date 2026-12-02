@@ -343,6 +343,7 @@
     "error_generic": "Đã xảy ra lỗi. Vui lòng thử lại.",
     "sign_in": "Đăng nhập",
     "service_unavailable": "Dịch vụ tạm thời không khả dụng",
+    "password_sign_in_disabled": "Hãy đăng nhập bằng nút đăng nhập của trang này — email và mật khẩu đã bị tắt ở đây.",
     "verified_use_site_sign_in": "Email của bạn đã được xác minh. Hãy đăng nhập bằng nút đăng nhập của trang này — email và mật khẩu đã bị tắt ở đây."
   },
   "verify_email": {

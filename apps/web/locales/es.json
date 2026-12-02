@@ -330,6 +330,7 @@
     "error_generic": "Algo salió mal. Por favor, inténtalo de nuevo.",
     "sign_in": "Iniciar sesión",
     "service_unavailable": "Servicio temporalmente no disponible",
+    "password_sign_in_disabled": "Inicia sesión con el botón de acceso de este sitio: el correo y la contraseña están desactivados aquí.",
     "verified_use_site_sign_in": "Tu correo está verificado. Inicia sesión con el botón de acceso de este sitio: el correo y la contraseña están desactivados aquí."
   },
   "validation": {

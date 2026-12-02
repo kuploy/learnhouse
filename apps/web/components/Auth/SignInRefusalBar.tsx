@@ -1,6 +1,6 @@
 'use client'
 import React from 'react'
-import { AlertTriangle, Clock, Lock, Mail, X } from 'lucide-react'
+import { AlertTriangle, Clock, Lock, Mail, Shield, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { AuthError } from '@services/auth/authErrors'
 
@@ -33,7 +33,16 @@ export interface SignInRefusalBarProps {
 }
 
 /** Codes this bar words itself. Everything else renders `message`. */
-const WORDED = ['EMAIL_NOT_VERIFIED', 'ACCOUNT_LOCKED', 'RATE_LIMITED', 'SERVICE_UNAVAILABLE']
+const WORDED = [
+  'EMAIL_NOT_VERIFIED',
+  'ACCOUNT_LOCKED',
+  'RATE_LIMITED',
+  'SERVICE_UNAVAILABLE',
+  // The refusal this whole page is about. It used to fall through with the
+  // API's English sentence, so a francophone learner read the verify-email
+  // page in French and then this one in English (PR 90 review).
+  'PASSWORD_SIGN_IN_DISABLED',
+]
 
 export default function SignInRefusalBar({
   refusal,
@@ -51,6 +60,7 @@ export default function SignInRefusalBar({
   const locked = errorType === 'ACCOUNT_LOCKED'
   const limited = errorType === 'RATE_LIMITED'
   const unavailable = errorType === 'SERVICE_UNAVAILABLE'
+  const passwordsOff = errorType === 'PASSWORD_SIGN_IN_DISABLED'
   // Anything with no wording of its own. A code we have never seen lands here
   // WITH its sentence, which is the point.
   const asSent = !verificationResent && !(errorType && WORDED.includes(errorType))
@@ -65,8 +75,10 @@ export default function SignInRefusalBar({
       ? 'bg-amber-500 text-white'
       : locked
         ? 'bg-red-500 text-white'
-        : limited || unavailable
-          ? 'bg-orange-500 text-white'
+        : passwordsOff
+          ? 'bg-sky-600 text-white'
+          : limited || unavailable
+            ? 'bg-orange-500 text-white'
           : 'bg-red-500 text-white'
 
   return (
@@ -77,6 +89,7 @@ export default function SignInRefusalBar({
         {(unverified || verificationResent) && <Mail size={18} className="shrink-0" />}
         {locked && <Lock size={18} className="shrink-0" />}
         {(limited || unavailable) && <Clock size={18} className="shrink-0" />}
+        {passwordsOff && <Shield size={18} className="shrink-0" />}
         {asSent && <AlertTriangle size={18} className="shrink-0" />}
 
         <div className="flex-1 min-w-0">
@@ -115,6 +128,9 @@ export default function SignInRefusalBar({
               {t('auth.service_unavailable')}
               {hint}
             </span>
+          )}
+          {passwordsOff && (
+            <span className="text-sm font-medium">{t('auth.password_sign_in_disabled')}</span>
           )}
           {asSent && (
             <span className="text-sm font-medium">

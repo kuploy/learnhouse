@@ -330,6 +330,7 @@
     "error_generic": "Qualcosa è andato storto. Riprova.",
     "sign_in": "Accedi",
     "service_unavailable": "Servizio temporaneamente non disponibile",
+    "password_sign_in_disabled": "Accedi con il pulsante di accesso di questo sito: email e password sono disattivati qui.",
     "verified_use_site_sign_in": "La tua email è verificata. Accedi con il pulsante di accesso di questo sito: email e password sono disattivati qui."
   },
   "validation": {
