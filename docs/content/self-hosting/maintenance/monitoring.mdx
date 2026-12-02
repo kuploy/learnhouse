@@ -54,8 +54,15 @@ learnhouse logs
 ### Redis
 
 Redis holds the counters that limit how often someone can try to sign in, sign
-up or reset a password. While Redis is unreachable, those limits cannot be
-counted, so LearnHouse turns people away instead of letting everyone through:
+up or reset a password. When a limit cannot be counted, LearnHouse turns people
+away instead of letting everyone through. Two different things cause that, and
+they need different fixes:
+
+- **Redis is unreachable** — down, unreachable, or too slow to answer.
+- **Redis is fine but one counter is unreadable** — the key holds something
+  that is not a number. Only the people hitting that one limit are affected.
+
+Both look the same from a browser:
 
 - On **password reset**, people see **"Service temporarily unavailable. Please
   try again in a minute."**
@@ -64,18 +71,31 @@ counted, so LearnHouse turns people away instead of letting everyone through:
   "Login failed" is a useful hint, because a wrong password says **"Incorrect
   Email or password"** instead — but it is only a hint, since any other error
   the page cannot read reads "Login failed" too. Someone telling you sign-in or
-  sign-up is broken during a Redis outage is seeing this.
+  sign-up is broken, for either of the two causes above, is seeing this.
 - The API does send a one-minute retry hint with every one of these refusals.
   The sign-in page never receives it — the proxy in front of it forwards only
   the content type — and the sign-up page receives it and ignores it. So do not
   expect a client to back off on its own.
 - The log carries one line per refusal, beginning `Rate limiter store
-  unavailable`, naming the limit it was checking and the error Redis gave. Grep
-  for that line to tell this apart from an application error. On sign-in it is
-  the proof; the wording on screen is only the hint.
+  unavailable`, naming the limit it was checking and what went wrong. Grep for
+  that line to tell this apart from an application error. On sign-in it is the
+  proof; the wording on screen is only the hint.
 
-If you see those, check Redis first with `learnhouse health`. Sign-in starts
-working again on its own once Redis answers — nothing needs restarting.
+**The log line also tells the two causes apart**, and that is the thing to read
+first. It names the error: a connection or timeout error means Redis itself, and
+a `ValueError` means the counter. The limit's name is in the same line, so you
+know which key.
+
+**If the log says a connection or timeout error**, check Redis with
+`learnhouse health`. Sign-in starts working again on its own once Redis answers
+— nothing needs restarting.
+
+**If the log says a `ValueError`**, Redis is healthy and the health check will
+say so. Do not wait for this one to clear: LearnHouse refuses before it writes
+anything, so it never puts an expiry on a value it did not write, and whatever
+did write it may not have either. Delete the key the log line names —
+`redis-cli DEL rate_limit:<the name in the log>` — and that limit works again at
+once. Nothing else is affected, and nothing needs restarting.
 
 ## Monitoring Recommendations
 

@@ -189,6 +189,15 @@ def check_rate_limit(
             # on purpose: a `ValueError` from anywhere else on this path is a
             # bug in this process and still propagates, per
             # `test_a_failure_that_is_not_the_store_is_left_alone`.
+            #
+            # `TypeError` IS DEFENSIVE, and no test reaches it — don't go
+            # looking for the input that does. Every byte string `redis-py`
+            # can hand back raises `ValueError`, and the one value that
+            # raises `TypeError`, `None`, is taken by the `is None` branch
+            # above. It is here so a future client type cannot turn this back
+            # into a 500. Review 6143647277 measured that dropping it leaves
+            # all 75 rows green.
+            #
             # Raised by reviewer A on PR 86.
             _raise_limiter_store_down(key, parse_error)
 
