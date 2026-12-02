@@ -7,10 +7,14 @@ Rate limits:
 - Verification resend: 5 attempts per 5 minutes per email
 """
 import ipaddress
+import logging
 import os
-from typing import Tuple
+from typing import NoReturn, Tuple
 from fastapi import HTTPException, Request
+from redis.exceptions import RedisError
 from src.core.redis import get_redis_client as _get_redis_pool_client
+
+logger = logging.getLogger(__name__)
 
 
 class RateLimitExceeded(Exception):
@@ -88,6 +92,55 @@ def get_client_ip(request: Request) -> str:
     return "unknown"
 
 
+LIMITER_STORE_DOWN_RETRY_AFTER = 60
+
+
+def _raise_limiter_store_down(key: str, error: Exception) -> NoReturn:
+    """
+    FORK (kuploy-cloud#1509): the refusal when the limiter's store is down.
+
+    WHAT IT IS NOT. It is not a decision to let the arrival through. Every
+    throttle here still fails CLOSED, because an outage that let everyone in is
+    the flood the caps exist to stop, and on an Academy wired to a Kuploy
+    instance for sign-in that door is the only way in. What changes is the
+    SHAPE of the refusal, which is all #1509 asked for.
+
+    WHAT WAS WRONG. `redis.exceptions.ConnectionError` left `check_rate_limit`
+    uncaught, so a learner arriving during an outage got a blank 500 and no
+    reason to come back, and the operator reading the log got a stack trace
+    rather than a sentence naming the store. A 503 with `Retry-After` is a
+    refusal both of them can act on, and it is the shape the 429 path next door
+    already gives them.
+
+    WHY `RedisError` AND NOT `ConnectionError`. The issue names the connection
+    error because that is the outage everyone pictures, but a timeout is the
+    same outage arriving more slowly, and `WRONGTYPE` on a counter key means
+    the limiter cannot count either. Every one of them is the store failing to
+    answer, and none of them should reach a learner as a stack trace. The log
+    line carries the class name, so an operator can still tell a dead Redis
+    from a poisoned key — which a narrower catch would have told them by
+    crashing.
+
+    WHY 60 SECONDS, flat. The window the caller was enforcing is unknown here
+    and would be the wrong answer anyway: it measures when the allowance
+    resets, not when the store comes back, and nothing in this process knows
+    the latter. A minute is short enough that a learner waiting it out is not
+    locked out of a recovered instance, and long enough that a browser retrying
+    does not hammer a Redis that is still coming up.
+    """
+    logger.error(
+        "Rate limiter store unavailable, refusing %r: %s: %s",
+        key,
+        type(error).__name__,
+        error,
+    )
+    raise HTTPException(
+        status_code=503,
+        detail="Service temporarily unavailable. Please try again in a minute.",
+        headers={"Retry-After": str(LIMITER_STORE_DOWN_RETRY_AFTER)},
+    )
+
+
 def check_rate_limit(
     key: str,
     max_attempts: int,
@@ -111,30 +164,58 @@ def check_rate_limit(
 
     rate_limit_key = f"rate_limit:{key}"
 
-    # Get current count
-    current_count = r.get(rate_limit_key)
-    ttl = r.ttl(rate_limit_key)
+    # FORK (kuploy-cloud#1509): every Redis call this function makes is inside
+    # this one `try`, and the refusal is raised here rather than at the call
+    # sites, because all of them inherit the same outage. See
+    # `_raise_limiter_store_down` for why it refuses rather than allows.
+    try:
+        # Get current count
+        current_count = r.get(rate_limit_key)
+        ttl = r.ttl(rate_limit_key)
 
-    if current_count is None:
-        # First attempt - set counter with expiry
-        r.setex(rate_limit_key, window_seconds, 1)
-        return True, 1, window_seconds
+        if current_count is None:
+            # First attempt - set counter with expiry
+            r.setex(rate_limit_key, window_seconds, 1)
+            return True, 1, window_seconds
 
-    current_count = int(current_count)
+        try:
+            current_count = int(current_count)
+        except (ValueError, TypeError) as parse_error:
+            # FORK (kuploy-cloud#1509): the store answered, with something that
+            # is not a count. The limiter cannot count either way, so it is the
+            # same refusal and not a 500 — `WRONGTYPE` already lands here via
+            # `RedisError`, and a key holding `b"not-a-number"` is the other
+            # half of the same poisoning. The `try` is TIGHT around the parse
+            # on purpose: a `ValueError` from anywhere else on this path is a
+            # bug in this process and still propagates, per
+            # `test_a_failure_that_is_not_the_store_is_left_alone`.
+            #
+            # `TypeError` IS DEFENSIVE, and no test reaches it — don't go
+            # looking for the input that does. Every byte string `redis-py`
+            # can hand back raises `ValueError`, and the one value that
+            # raises `TypeError`, `None`, is taken by the `is None` branch
+            # above. It is here so a future client type cannot turn this back
+            # into a 500. Review 6143647277 measured that dropping it leaves
+            # all 75 rows green.
+            #
+            # Raised by reviewer A on PR 86.
+            _raise_limiter_store_down(key, parse_error)
 
-    if current_count >= max_attempts:
-        # Rate limit exceeded
-        return False, current_count, ttl if ttl > 0 else window_seconds
+        if current_count >= max_attempts:
+            # Rate limit exceeded
+            return False, current_count, ttl if ttl > 0 else window_seconds
 
-    # Increment counter atomically. If the key expired between the GET above
-    # and this INCR, Redis recreates it WITHOUT a TTL, which would leave a
-    # counter that never resets and permanently blocks the key. Re-assert the
-    # expiry whenever the key has no TTL so the window always rolls over.
-    new_count = r.incr(rate_limit_key)
-    if new_count == 1 or ttl is None or ttl < 0:
-        r.expire(rate_limit_key, window_seconds)
-        ttl = window_seconds
-    return True, new_count, ttl if ttl > 0 else window_seconds
+        # Increment counter atomically. If the key expired between the GET above
+        # and this INCR, Redis recreates it WITHOUT a TTL, which would leave a
+        # counter that never resets and permanently blocks the key. Re-assert the
+        # expiry whenever the key has no TTL so the window always rolls over.
+        new_count = r.incr(rate_limit_key)
+        if new_count == 1 or ttl is None or ttl < 0:
+            r.expire(rate_limit_key, window_seconds)
+            ttl = window_seconds
+        return True, new_count, ttl if ttl > 0 else window_seconds
+    except RedisError as error:
+        _raise_limiter_store_down(key, error)
 
 
 def check_login_rate_limit(request: Request) -> Tuple[bool, int]:

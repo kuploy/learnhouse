@@ -358,17 +358,20 @@ async def signWithKuploy(
         # total stands in: a bound rather than a hole.
         #
         # IT FAILS CLOSED, AND THAT IS A CHOICE (review of PR 79 at
-        # `89281a538`, finding 1). `check_rate_limit` does not catch its own
-        # Redis errors, so an outage raises out of here and the sign-up gets a
-        # 500 rather than a refusal — while two steps earlier the same request
-        # catches exactly that and degrades to "no invite found"
-        # (`routers/auth.py:553`). One request therefore fails open on the
-        # invite gate and hard on the cap. Closed is the right side for a cap:
-        # an outage that let every arrival through is the flood #1476 is
-        # about, and on these Academies SSO is the only way in. What is wrong
-        # is the SHAPE, a bare `ConnectionError` surfacing as a 500 instead of
-        # a 503 with `Retry-After`, and that is true of every caller of
-        # `check_rate_limit`, not this one — kuploy-cloud#1509.
+        # `89281a538`, finding 1). An outage still refuses the sign-up rather
+        # than letting it through: a flood that arrives while Redis is down is
+        # the thing #1476 exists to stop, and on these Academies SSO is the
+        # only way in. Two steps earlier the same request fails the other way
+        # on the invite gate, catching the same error and degrading to "no
+        # invite found" (the `except Exception` around the invite lookup in
+        # `third_party_login`, `routers/auth.py`), and that difference is
+        # deliberate — a gate that cannot be read may be skipped, a cap that
+        # cannot be counted may not.
+        #
+        # The SHAPE of the refusal was wrong and is now fixed for every caller
+        # at once: `check_rate_limit` catches `RedisError` and raises a 503
+        # with `Retry-After` instead of letting a connection error out as a
+        # blank 500 (kuploy-cloud#1509).
         signup_org_id = await resolve_signup_org_id(requested_org_id, db_session)
         if signup_org_id is not None:
             enforce_signup_org_rate_limit(signup_org_id)
