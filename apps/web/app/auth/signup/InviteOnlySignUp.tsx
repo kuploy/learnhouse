@@ -50,9 +50,15 @@ const validate = (values: any, t: any) => {
 
 interface InviteOnlySignUpProps {
   inviteCode: string
+  // FORK (kuploy-learnhouse#92): whether a Kuploy instance is the sign-in for
+  // this Academy. Resolved in the server component and handed down, the same
+  // value `/login` derives for itself at `app/auth/login/login.tsx:65`. True
+  // hides the Google button here, so sign-up and sign-in offer the same doors.
+  instanceIsTheSignIn: boolean
 }
 
 function InviteOnlySignUpComponent(props: InviteOnlySignUpProps) {
+  const { instanceIsTheSignIn } = props
   const { t } = useTranslation()
   const { track } = useLHAnalytics('public')
   const [isSubmitting, setIsSubmitting] = React.useState(false)
@@ -275,6 +281,20 @@ function InviteOnlySignUpComponent(props: InviteOnlySignUpProps) {
           </div>
         </FormLayout>
 
+        {/* FORK (kuploy-learnhouse#92): no Google, and no divider, when the
+            instance is the sign-in -- the same gate `/login` has at
+            `app/auth/login/login.tsx:358`, for the same reason given there: a
+            Google account is a third credential for the same person, outside
+            the operator's reach, and it is not what their trainees were
+            given. Sign-up offering it where sign-in hides it means the way
+            back in is not the way she came.
+
+            The divider is inside the gate because nothing else lives in this
+            block on sign-up. `/login` keeps its divider when enterprise SSO
+            is on and has a second test for that; here hiding the button alone
+            would leave an "or" announcing an empty space. */}
+        {!instanceIsTheSignIn && (
+        <>
         {/* Divider */}
         <div className="relative my-6">
           <div className="absolute inset-0 flex items-center">
@@ -293,6 +313,8 @@ function InviteOnlySignUpComponent(props: InviteOnlySignUpProps) {
           <img src="https://fonts.gstatic.com/s/i/productlogos/googleg/v6/24px.svg" alt="" className="w-4 h-4" />
           <span>{t('auth.sign_in_with_google')}</span>
         </button>
+        </>
+        )}
       </div>
 
       {/* Login Link */}

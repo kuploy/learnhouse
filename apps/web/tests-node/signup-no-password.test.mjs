@@ -21,7 +21,7 @@ import assert from 'node:assert/strict'
 
 import { load, React, renderToStaticMarkup, i18nStub, iconStub } from './load-tsx.mjs'
 
-const TESTS_WRITTEN = 28
+const TESTS_WRITTEN = 33
 let ran = 0
 const t = (name, fn) => {
   ran += 1
@@ -293,6 +293,61 @@ t('a signed-in member following an invite still gets the join screen, not the ca
 // ── where the button actually goes ───────────────────────────────────────────
 
 /** Load the card the same way twice: one row drives it, one row counts its doors. */
+// ── the other doors: sign-up must offer what sign-in offers (#92) ────────────
+
+/**
+ * How many Google buttons the page drew. Counts the rendered string, not a
+ * flag about it: `instanceIsTheSignIn` is a prop on two different components
+ * and a source-text row could not say which one ran.
+ */
+const googleButtons = (html) => html.split('auth.sign_in_with_google').length - 1
+
+/** Whether the "or" divider is drawn. It is gated with the button, so a row
+ *  that only counted buttons would let the divider announce an empty space. */
+const hasDivider = (html) => html.includes('common.or')
+
+for (const joinMethod of ['open', 'inviteOnly']) {
+  const extra = joinMethod === 'inviteOnly' ? { inviteCode: 'ABC123' } : {}
+
+  t(`a ${joinMethod} org whose sign-in is the instance is offered no Google button`, () => {
+    // The switch is ON here, so the password form renders -- this is NOT the
+    // #84 card. An org can accept Academy passwords and still have the
+    // instance as its sign-in, and that is the case the button was wrong in.
+    const html = signUpMarkup({ joinMethod, passwordsAllowed: true, kuployName: 'gokagny.com', ...extra })
+    assert.equal(
+      passwordBoxes(html) > 0,
+      true,
+      `this row means to test the PASSWORD form; it rendered something else:\n${html}`
+    )
+    assert.equal(
+      googleButtons(html),
+      0,
+      `Google is offered on sign-up where /login hides it, so the way back in is not the way she came:\n${html}`
+    )
+    assert.equal(hasDivider(html), false, `the "or" divider is left announcing an empty space:\n${html}`)
+  })
+
+  t(`a ${joinMethod} org with no instance sign-in keeps its Google button`, () => {
+    // The control for the row above. Without it, deleting the button
+    // outright would pass -- and that is a different product, not this fix.
+    const html = signUpMarkup({ joinMethod, passwordsAllowed: true, kuployName: null, ...extra })
+    assert.equal(
+      googleButtons(html),
+      1,
+      `the Google button is gone where nothing asked it to be:\n${html}`
+    )
+    assert.equal(hasDivider(html), true, `the divider went with it:\n${html}`)
+  })
+}
+
+t('the flag is read from kuployName, so an undefined prop is not a yes', () => {
+  // `kuployName` is optional. A page that forgot to pass it must not be read
+  // as "the instance is the sign-in" -- that would hide Google on an Academy
+  // that has no instance at all.
+  const html = signUpMarkup({ joinMethod: 'open', passwordsAllowed: true })
+  assert.equal(googleButtons(html), 1, `an absent kuployName hid the button:\n${html}`)
+})
+
 const cardStubs = (calls = []) => ({
     'react-i18next': i18nStub,
     'lucide-react': iconStub,
