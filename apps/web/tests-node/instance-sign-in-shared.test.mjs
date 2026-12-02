@@ -25,7 +25,7 @@ import assert from 'node:assert/strict'
 
 import { load, React, renderToStaticMarkup, i18nStub, iconStub } from './load-tsx.mjs'
 
-const TESTS_WRITTEN = 7
+const TESTS_WRITTEN = 12
 let ran = 0
 const t = (name, fn) => {
   ran += 1
@@ -104,7 +104,9 @@ function loginMarkup({ stubAnswer, ...props }) {
     },
     '@services/auth/auth': { resendVerificationEmail: () => {} },
     '@services/auth/sso': { checkSSOEnabled: async () => false, redirectToSSOLogin: () => {} },
-    '@services/auth/kuploy': kuployStub(stubAnswer),
+    // `undefined` means the real module: those rows read which VALUE login
+    // hands the helper, which a stub that discards its argument cannot see.
+    ...(stubAnswer === undefined ? {} : { '@services/auth/kuploy': kuployStub(stubAnswer) }),
     '@services/config/config': {
       getLEARNHOUSE_TOP_DOMAIN_VAL: () => 'localhost',
       getDeploymentMode: () => 'multi',
@@ -162,6 +164,103 @@ t("login takes the helper's yes over an absent name", () => {
   assert.equal(googleButtons(html), 0, 'login drew Google against the helper')
   assert.ok(!html.includes('auth.sign_up'), 'login drew the sign-up link against the helper')
   assert.ok(html.includes('auth.kuploy_continue_with'), 'login drew no instance button')
+})
+
+// ── and login hands it the right value ───────────────────────────────────────
+
+/**
+ * The rows above stub the helper, and a stub that discards its argument cannot
+ * see WHICH value the page passes. `isInstanceTheSignIn(props.org?.name)` would
+ * pass every row above and hide the password form on every org alive. These two
+ * run against the real module.
+ */
+t('with no instance name login shows the password form, so it did not pass something else', () => {
+  const html = loginMarkup({ kuployName: null })
+  assert.equal(passwordBoxes(html) > 0, true, 'login hid the password form on an org with no instance sign-in')
+  assert.ok(html.includes('auth.sign_up'), 'login hid the sign-up link on an org with no instance sign-in')
+  assert.ok(!html.includes('auth.kuploy_continue_with'), 'login drew an instance button with no instance')
+})
+
+t('with an instance name login hides the password form behind a click', () => {
+  const html = loginMarkup({ kuployName: 'gokagny.com' })
+  assert.equal(passwordBoxes(html), 0, 'the password form is on the page before anyone asked for one')
+  assert.ok(
+    html.includes('auth.kuploy_continue_with(name=gokagny.com)'),
+    'no instance button, so the name never reached the door it names'
+  )
+})
+
+// ── the third page, and the pair the helper stands in for ────────────────────
+
+/**
+ * `/auth/forgot` picks which sentence a learner reads from the same fact, and
+ * its server component used to read `configured` while the other two read the
+ * name. Nothing rendered: the element's props are what the page hands down, and
+ * that is what this pins.
+ */
+async function forgotProps(kuploy) {
+  const page = load('app/auth/forgot/page.tsx', {
+    './forgot': { default: () => null },
+    '@services/auth/kuploy': kuploy,
+    '@services/org/orgResolution': { getOrgSlug: async () => 'academy' },
+    '@services/organizations/orgs': { getOrganizationContextInfo: async () => ORG },
+    '@components/Objects/StyledElements/Error/OrgNotFound': { default: () => null },
+  }).default
+  return (await page()).props
+}
+
+t('the forgot page asks the helper, and does not read `configured` itself', () => {
+  // The helper says yes; `configured` says no. The page must say yes.
+  return forgotProps({
+    resolveKuploySignIn: () => ({ configured: false, siteName: 'gokagny.com' }),
+    isInstanceTheSignIn: () => true,
+  }).then((props) =>
+    assert.equal(
+      props.instanceIsTheSignIn,
+      true,
+      'the forgot page took `configured` over the helper, so the sentence a learner reads is picked by a second test'
+    )
+  )
+})
+
+t('the forgot page takes the helper\'s no the same way', () => {
+  return forgotProps({
+    resolveKuploySignIn: () => ({ configured: true, siteName: null }),
+    isInstanceTheSignIn: () => false,
+  }).then((props) => assert.equal(props.instanceIsTheSignIn, false))
+})
+
+t('`configured` and a name are the same fact, which is what lets the helper stand in for it', () => {
+  // Three pages now ask the helper about `siteName` and nothing reads
+  // `configured` any more. The two fields standing or falling together is the
+  // reason that is not a change in meaning -- so it is asserted here rather
+  // than left to the one #84 row that happens to need the name for a button.
+  const { resolveKuploySignIn, isInstanceTheSignIn } = load('services/auth/kuploy.ts')
+  const env = process.env
+  const cases = [
+    {},
+    { LEARNHOUSE_KUPLOY_CLIENT_ID: 'id' },
+    { LEARNHOUSE_KUPLOY_ISSUER: 'https://gokagny.com' },
+    { LEARNHOUSE_KUPLOY_CLIENT_ID: 'id', LEARNHOUSE_KUPLOY_ISSUER: 'https://gokagny.com' },
+    { LEARNHOUSE_KUPLOY_CLIENT_ID: 'id', LEARNHOUSE_KUPLOY_ISSUER: 'not a url', LEARNHOUSE_KUPLOY_CLIENT_SECRET: 's' },
+    { LEARNHOUSE_KUPLOY_CLIENT_ID: 'id', LEARNHOUSE_KUPLOY_ISSUER: 'https://gokagny.com', LEARNHOUSE_KUPLOY_CLIENT_SECRET: 's' },
+    { LEARNHOUSE_KUPLOY_CLIENT_ID: 'id', LEARNHOUSE_KUPLOY_ISSUER: 'https://gokagny.com', LEARNHOUSE_KUPLOY_CLIENT_SECRET: 's', LEARNHOUSE_KUPLOY_SITE_NAME: 'Kagny' },
+  ]
+  try {
+    for (const vars of cases) {
+      process.env = { ...env }
+      for (const k of ['LEARNHOUSE_KUPLOY_CLIENT_ID', 'LEARNHOUSE_KUPLOY_ISSUER', 'LEARNHOUSE_KUPLOY_CLIENT_SECRET', 'LEARNHOUSE_KUPLOY_SITE_NAME']) delete process.env[k]
+      Object.assign(process.env, vars)
+      const { configured, siteName } = resolveKuploySignIn()
+      assert.equal(
+        isInstanceTheSignIn(siteName),
+        configured,
+        `the pair came apart on ${JSON.stringify(vars)}: configured=${configured}, siteName=${JSON.stringify(siteName)}`
+      )
+    }
+  } finally {
+    process.env = env
+  }
 })
 
 // ── the helper itself ────────────────────────────────────────────────────────
