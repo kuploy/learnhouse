@@ -106,10 +106,14 @@ redis-cli DEL rate_limit:login:bob
 That limit works again at once. Nothing else is affected and nothing needs
 restarting.
 
-**Redis itself** — anything else the line can say, which today means
-`ConnectionError`, `TimeoutError` or `BusyLoadingError`. Check Redis with
-`learnhouse health`. Sign-in starts working again on its own once Redis answers
-— nothing needs restarting either.
+**Redis itself** — anything else the line can say, for example
+`ConnectionError`, `TimeoutError`, `BusyLoadingError`, `AuthenticationError`,
+`OutOfMemoryError` or `ReadOnlyError`. Check Redis with `learnhouse health`.
+Every limit comes back by itself the moment Redis answers normally again, and
+nothing needs restarting — but **do not assume it will get there on its own**.
+A restart or a slow moment recovers; a wrong password, a full instance or a
+replica that will not accept writes waits for you. The class in the log line
+says which, and `learnhouse health` will tell you Redis is unhappy either way.
 
 ## Monitoring Recommendations
 
