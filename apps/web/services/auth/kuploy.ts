@@ -76,10 +76,14 @@ export function resolveKuploySignIn(): KuploySignIn {
  * it is the one this issue wants: a value nobody meant as a yes must not
  * hand a learner a password field. Do not "fix" this to match.
  *
- * Nothing is cached here. The caller reads the org fresh on each render
- * (`app/auth/signup/page.tsx` passes `null` for Next's fetch options), so an
- * operator turning the switch back on restores the password path with no
- * second change.
+ * Nothing is cached here, and nothing this function's caller passes makes
+ * that true. The org read is fresh because `RequestBodyWithAuthHeader` sets
+ * `cache: 'no-store'` on every API request (`services/utils/ts/requests.ts:63`);
+ * its `next` argument is accepted and never read, so the `null`
+ * `app/auth/signup/page.tsx` passes is the right shape but not the reason.
+ * Freshness is what lets an operator turn the switch back on and get the
+ * password path back with no second change — so if that `no-store` ever goes,
+ * this page needs its own opt-out.
  */
 export function orgAllowsAcademyPasswords(
   org: any,
@@ -90,7 +94,10 @@ export function orgAllowsAcademyPasswords(
   const config = org?.config?.config
   if (!config) return false
 
-  const section = String(config.config_version ?? '1.0').startsWith('2')
+  // Only a version that starts with "2" is the v2 shape. Everything else is
+  // v1, a missing or malformed version included — there is no third branch to
+  // fall into, which is why no default is spelled out here.
+  const section = String(config.config_version).startsWith('2')
     ? config.admin_toggles
     : config.features
 

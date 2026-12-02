@@ -21,7 +21,7 @@ import assert from 'node:assert/strict'
 
 import { load, React, renderToStaticMarkup, i18nStub, iconStub } from './load-tsx.mjs'
 
-const TESTS_WRITTEN = 25
+const TESTS_WRITTEN = 26
 let ran = 0
 const t = (name, fn) => {
   ran += 1
@@ -292,15 +292,9 @@ t('a signed-in member following an invite still gets the join screen, not the ca
 
 // ── where the button actually goes ───────────────────────────────────────────
 
-t('the button signs in at the instance and says which org is being joined', () => {
-  // The markup carries the card\'s words, not its destination. Without this
-  // row, `signIn("google", ...)` and dropping the org cookies both render
-  // identically -- and the cookies are what tell the callback which org to
-  // join, so an invited learner would come back signed in and joined to
-  // nothing.
-  const calls = []
-  const cookies = []
-  const { InstanceSignUp } = load('app/auth/signup/signup.tsx', {
+/** Load the card the same way twice: one row drives it, one row counts its doors. */
+const loadCard = (calls = []) =>
+  load('app/auth/signup/signup.tsx', {
     'react-i18next': i18nStub,
     'lucide-react': iconStub,
     'next/navigation': {
@@ -325,6 +319,16 @@ t('the button signs in at the instance and says which org is being joined', () =
     '@services/organizations/invites': { validateInviteCode: () => {} },
     '@services/organizations/orgs': { joinOrg: () => {} },
   })
+
+t('the button signs in at the instance and says which org is being joined', () => {
+  // The markup carries the card\'s words, not its destination. Without this
+  // row, `signIn("google", ...)` and dropping the org cookies both render
+  // identically -- and the cookies are what tell the callback which org to
+  // join, so an invited learner would come back signed in and joined to
+  // nothing.
+  const calls = []
+  const cookies = []
+  const { InstanceSignUp } = loadCard(calls)
 
   const savedDoc = globalThis.document
   const savedWin = globalThis.window
@@ -355,6 +359,36 @@ t('the button signs in at the instance and says which org is being joined', () =
   )
 })
 
+t('the card offers exactly one door, and it is the instance one', () => {
+  // The point of this issue is that a learner is offered only what the org
+  // will accept. A second button here -- a Google one, say, as the open form
+  // still carries -- is the same bug wearing a different coat, and every
+  // other row in this file passes with one sitting beside the instance
+  // button. login.tsx:358 hides Google when the instance is the sign-in; this
+  // row is what keeps the sign-up card from drifting the other way.
+  const { InstanceSignUp } = loadCard()
+  const el = InstanceSignUp({ org: { slug: 'academy', id: 1 }, kuployName: 'gokagny.com' })
+
+  const doors = findAllIn(el, (n) => n.type === 'button' || n.type === 'a')
+  assert.equal(
+    doors.length,
+    1,
+    `the card offers ${doors.length} ways in, not 1: ${JSON.stringify(doors.map((d) => d.type))}`
+  )
+
+  // And the one door is the instance's, not a social provider wearing its
+  // place. `kuploy_continue_with` is the only key that names the operator.
+  const text = JSON.stringify(doors[0].props)
+  assert.ok(
+    text.includes('auth.kuploy_continue_with'),
+    `the one door is not the instance button: ${text}`
+  )
+  assert.ok(
+    !/google|facebook|github|apple/i.test(JSON.stringify(el)),
+    'the card mentions a social provider'
+  )
+})
+
 // ── the one line that turns the whole fix on ─────────────────────────────────
 
 /** Stands in for the client form, so a row can read the props it was handed. */
@@ -373,6 +407,15 @@ const findIn = (node, hit) => {
   return findIn(node.props?.children, hit)
 }
 const findButton = (el) => findIn(el, (n) => n.type === 'button')
+const findAllIn = (node, hit, out = []) => {
+  if (!node || typeof node !== 'object') return out
+  if (Array.isArray(node)) {
+    for (const child of node) findAllIn(child, hit, out)
+    return out
+  }
+  if (hit(node)) out.push(node)
+  return findAllIn(node.props?.children, hit, out)
+}
 
 const INSTANCE_ENV = {
   LEARNHOUSE_KUPLOY_CLIENT_ID: 'academy',
@@ -444,9 +487,13 @@ t('the page asks the org and hands the answer down: a yes stays a yes', async ()
   assert.equal(props.passwordsAllowed, true, 'an org whose switch is on lost its password path')
 })
 
-t('the page reads the org fresh, so turning the switch back on needs no second change', async () => {
-  // `null` is Next\'s "do not cache this fetch". Anything else here and an
-  // operator flips the switch and waits for a cache to expire.
+t('the page asks for no Next cache of its own on the org read', async () => {
+  // Narrower than it looks, and deliberately so. `RequestBodyWithAuthHeader`
+  // hardcodes `cache: 'no-store'` and never reads this argument
+  // (`services/utils/ts/requests.ts:63`), so this row cannot prove the read is
+  // fresh — only that the page is not the one asking for a cache. If someone
+  // passes `{ revalidate: 60 }` here, that is a stale switch waiting for the
+  // day `no-store` is lifted, and this row is what catches it.
   const { fetchOptions } = await signUpPageHandsDown(orgJoinable(false))
-  assert.equal(fetchOptions, null, `the switch is read through a cache: ${JSON.stringify(fetchOptions)}`)
+  assert.equal(fetchOptions, null, `the page asked for a cache: ${JSON.stringify(fetchOptions)}`)
 })
