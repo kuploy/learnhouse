@@ -324,6 +324,9 @@ const cardStubs = (calls = []) => ({
     '@services/organizations/orgs': { joinOrg: () => {} },
 })
 
+// Hands `cardStubs` over untouched, and takes no overrides. A per-call
+// override would slip past 'the Link stub is what puts a door in the HTML',
+// which reads the map rather than this call -- see that row's comment.
 const loadCard = (calls = []) => load('app/auth/signup/signup.tsx', cardStubs(calls))
 
 t('the button signs in at the instance and says which org is being joined', () => {
@@ -427,8 +430,13 @@ t('the Link stub is what puts a door in the HTML', () => {
   // `<Link>` door leaves no `<a>` behind and the census is blind to it again.
   // That blindness is the hole this PR closes, and until this row nothing
   // stopped someone simplifying the stub and re-opening it on a green suite.
-  // Read out of the same map `loadCard` passes, so changing the entry inline
-  // is caught too -- not only changing a constant this row happens to name.
+  // WHAT THIS PINS, exactly: the `next/link` entry in `cardStubs`. Not "the
+  // stub the card was loaded with" -- those are the same thing only because
+  // `loadCard` hands the map over untouched, and this row cannot see past
+  // that. Give `loadCard` an override (`{ ...cardStubs(calls), 'next/link':
+  // ({ children }) => children }`) and the suite stays green with the census
+  // blind again. So `loadCard` takes no overrides on purpose; adding one is
+  // the gap a reader has to hold, because no row here catches it.
   const linkStub = cardStubs()['next/link']
   const html = renderToStaticMarkup(linkStub({ href: '/login', children: 'use a password instead' }))
   assert.match(html, /<a[\s>]/, `the Link stub emits no anchor: ${html}`)
