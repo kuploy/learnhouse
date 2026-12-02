@@ -28,7 +28,13 @@ interface SignUpClientProps {
   // means there is no password to make here, so no password field is drawn.
   passwordsAllowed: boolean
   // The name of the Kuploy instance that signs people in, or null when the
-  // operator configured none. Only read when `passwordsAllowed` is false.
+  // operator configured none.
+  //
+  // FORK (kuploy-learnhouse#92): read on BOTH paths now, not only when
+  // `passwordsAllowed` is false. Whether it is null is also the answer to
+  // "is the instance the sign-in", which decides the Google button on the
+  // password forms -- an org can allow Academy passwords and still have the
+  // instance as its sign-in, and that is the case #92 is about.
   kuployName?: string | null
 }
 
@@ -38,6 +44,10 @@ function SignUpClient(props: SignUpClientProps) {
   const inviteCode = useSearchParams().get('inviteCode') || ''
   // FORK (kuploy-learnhouse#29): read during render, not in an effect, so an
   // invite-only org is never 'open' for the one render that would redirect it.
+  // FORK (kuploy-learnhouse#92): derived exactly as `/login` derives it
+  // (`app/auth/login/login.tsx:65`), so the two pages cannot disagree about
+  // which doors to show.
+  const instanceIsTheSignIn = (props.kuployName ?? null) !== null
   const config = props.org?.config?.config
   const joinMethod =
     (config?.config_version?.startsWith('2')
@@ -53,7 +63,7 @@ function SignUpClient(props: SignUpClientProps) {
           <InstanceSignUp org={props.org} kuployName={props.kuployName ?? null} />
         ) : (
           <div className="flex-1 flex flex-row">
-            <OpenSignUpComponent />
+            <OpenSignUpComponent instanceIsTheSignIn={instanceIsTheSignIn} />
           </div>
         ))}
       {joinMethod == 'inviteOnly' &&
@@ -71,7 +81,10 @@ function SignUpClient(props: SignUpClientProps) {
             <InstanceSignUp org={props.org} kuployName={props.kuployName ?? null} />
           ) : (
             <div className="flex-1 flex flex-row">
-              <InviteOnlySignUpComponent inviteCode={inviteCode} />
+              <InviteOnlySignUpComponent
+                inviteCode={inviteCode}
+                instanceIsTheSignIn={instanceIsTheSignIn}
+              />
             </div>
           )
         ) : (
