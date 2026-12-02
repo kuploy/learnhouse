@@ -96,6 +96,114 @@ def instance_is_the_sign_in() -> bool:
     return bool(kuploy_sso_configured() and os.environ.get(ISSUER_ENV))
 
 
+#: FORK (kuploy-learnhouse#58): which door a session came through, stamped into
+#: the access and refresh tokens as `amr`. It exists because `/auth/refresh`
+#: has to re-ask the Academy-password rule — otherwise an operator turns
+#: passwords off, the login form goes away, and every tab already open keeps
+#: renewing itself for up to the refresh token's 30 days (reviews 6142673946
+#: and 6142680253, both measured it). Before this, `/login` and `/oauth` minted
+#: the identical `{"sub": email}` payload, so the refresh route could not tell
+#: a password session from an instance-SSO one.
+AMR_PASSWORD = "password"
+AMR_SSO = "sso"
+AMR_MAGIC_LINK = "magic_link"
+
+#: The doors the Academy-password switch must never close. Turning passwords off
+#: is meant to push everyone through instance SSO, so refusing to renew an SSO
+#: session would log out exactly the people the switch is for. A magic link is
+#: issued by an operator deliberately, one account at a time, and is not a
+#: password either.
+AMR_NOT_A_PASSWORD = frozenset({AMR_SSO, AMR_MAGIC_LINK})
+
+#: FORK (kuploy-learnhouse#58): the key under an org config's `members`
+#: section. The section itself is named per config version, as `join_open_org`
+#: reads `signup_mode`.
+ALLOW_PASSWORDS_KEY = "allow_academy_passwords"
+
+
+def is_install_admin(user) -> bool:
+    """
+    FORK (kuploy-learnhouse#58): the one account that keeps its password.
+
+    It is the way back into the Academy if the instance sign-in breaks, which
+    is the whole reason the exemption exists. Shared by password sign-in and
+    password reset, so the two cannot drift apart on who is exempt.
+    """
+    return bool(user and user.username == "admin" and getattr(user, "is_superadmin", False))
+
+
+async def org_allows_academy_passwords(org_id: int | None, db_session: AsyncSession) -> bool:
+    """
+    FORK (kuploy-learnhouse#58): whether this org still accepts a password.
+
+    True on an Academy with no instance sign-in wired up, where a password is
+    all there is. Otherwise the org's own switch decides, and it is off by
+    default -- so an org with no config row at all refuses, which is the same
+    answer a row carrying the default gives.
+    """
+    if not instance_is_the_sign_in():
+        return True
+    if org_id is None:
+        return False
+    org_config = (
+        await db_session.execute(
+            select(OrganizationConfig).where(OrganizationConfig.org_id == org_id)
+        )
+    ).scalars().first()
+    if org_config is None:
+        return False
+    config = org_config.config or {}
+    # Read as `join_open_org` reads `signup_mode`: the section is named for the
+    # config version, and a v1 row that was migrated carries the key across.
+    section = (
+        "admin_toggles"
+        if config.get("config_version", "1.0").startswith("2")
+        else "features"
+    )
+    return bool(config.get(section, {}).get("members", {}).get(ALLOW_PASSWORDS_KEY, False))
+
+
+async def may_use_academy_password(user, db_session: AsyncSession) -> bool:
+    """
+    FORK (kuploy-learnhouse#58): whether this account may use its password, to
+    sign in or to reset. ONE rule for both, so neither door outlives the other.
+
+    EVERY ORGANIZATION THE ACCOUNT BELONGS TO HAS TO ALLOW IT. The switch says
+    the instance is the only door into that org's courses, and neither a
+    password session nor a reset code is scoped to one org -- so one org
+    saying no is enough. An account in no organization at all is refused for
+    the same reason a missing config row is: off is the default.
+
+    It asks the account's memberships rather than taking an org id because
+    `/login` and the platform-level reset are handed no org at all. The org
+    the reset endpoints do carry picks the email's branding, not this answer:
+    refusing there as well is what stops a code being sent for a password that
+    sign-in would not accept anyway.
+
+    An unknown email is refused, and the caller answers it the same way it
+    answers a refusal, so neither says whether the address exists.
+    """
+    if not instance_is_the_sign_in():
+        return True
+    if is_install_admin(user):
+        return True
+    if user is None:
+        return False
+    org_ids = list(
+        (
+            await db_session.execute(
+                select(UserOrganization.org_id).where(UserOrganization.user_id == user.id)
+            )
+        ).scalars().all()
+    )
+    if not org_ids:
+        return False
+    for org_id in org_ids:
+        if not await org_allows_academy_passwords(org_id, db_session):
+            return False
+    return True
+
+
 def decode_kuploy_id_token(id_token: str) -> dict:
     """
     Verify the instance's id_token and return its claims.
@@ -435,3 +543,42 @@ async def join_open_org(
     except Exception:
         logger.warning("Could not add user %s to the organization", user_id, exc_info=True)
         await db_session.rollback()
+
+
+async def may_renew_session(
+    amr: str | None, user, db_session: AsyncSession
+) -> bool:
+    """FORK (kuploy-learnhouse#58): may `/auth/refresh` mint a new pair?
+
+    A session that did not come through a password is renewed whatever the
+    switch says. A password session is renewed only while the switch still
+    allows the account a password, which bounds an operator's "turn passwords
+    off" to the access token's 8 hours instead of the refresh token's 30 days.
+
+    AN UNMARKED TOKEN IS TREATED AS A PASSWORD SESSION, so every token minted
+    before this shipped stops renewing the first time an org has the switch
+    off. That is the deliberate choice: the other way round, the switch does
+    nothing at all for a month for anyone already signed in. The cost is that
+    an SSO user in such an org signs in once more -- and signing in again is a
+    click on the instance button, no password involved.
+
+    "EVERY TOKEN MINTED BEFORE THIS SHIPPED" IS THE WHOLE OF IT, and it only
+    stays true while every mint stamps. A refresh token comes from exactly
+    five places, and all five now carry an `amr`: `/login`, `/oauth`, this
+    route's own rotation, the admin magic-link consume
+    (`services/admin/admin.py`), and `/verify-email`'s auto sign-in. Add a
+    sixth without a stamp and its sessions silently become password ones.
+    Every one of the five is pinned, in three places, not one:
+    `TestTheMintsCarryTheMarker` has `/oauth`, `/login` and the magic link;
+    `TestVerifyEmailIsAPasswordDoorToo` has `/verify-email`; and
+    `TestRefreshStopsRenewingAPasswordSession` has the rotation's carry
+    forward. Count only the first class and the roster looks stale (review
+    6143010742 caught the sentence pointing at one of the three). The `amr`-less
+    access token in `issue_user_token` is not one of them: it mints no refresh
+    token, so it never reaches this function (review 6142845795 walked the
+    roster, review 6142860910 found `/verify-email`).
+    """
+    if amr in AMR_NOT_A_PASSWORD:
+        return True
+    return await may_use_academy_password(user, db_session)
+

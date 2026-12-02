@@ -68,6 +68,12 @@ def _v2_migrate_config(config: dict) -> dict:
             toggle["copilot_enabled"] = v1_feat.get("copilot_enabled", True)
         elif feature == "members":
             toggle["signup_mode"] = v1_feat.get("signup_mode", "open")
+            # FORK (kuploy-learnhouse#58): carried, or a tenant that had
+            # turned Academy passwords back on loses them again the moment
+            # its config is migrated, with nothing said.
+            toggle["allow_academy_passwords"] = v1_feat.get(
+                "allow_academy_passwords", False
+            )
 
         admin_toggles[feature] = toggle
 

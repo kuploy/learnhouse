@@ -30,6 +30,8 @@ class TestFeatureResolve:
                     "enabled": False,
                     "copilot_enabled": True,
                     "signup_mode": "invite",
+                    # FORK (kuploy-learnhouse#58): read through from a v1 row.
+                    "allow_academy_passwords": True,
                 }
             },
         }
@@ -41,6 +43,7 @@ class TestFeatureResolve:
             "disabled": True,
             "copilot_enabled": True,
             "signup_mode": "invite",
+            "allow_academy_passwords": True,
         }
         assert _get_overrides(v2_config, "members") == {"extra_limit": 7}
         assert _get_overrides(v1_config, "members") == {}

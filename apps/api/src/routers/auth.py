@@ -27,7 +27,14 @@ from src.security.auth import (
 from src.services.users.users import security_get_user
 from src.services.auth.utils import signWithGoogle, get_google_user_info
 # FORK (kuploy-cloud#1443): this instance as its own sign-in provider.
-from src.services.auth.kuploy import signWithKuploy, kuploy_verified_email
+from src.services.auth.kuploy import (
+    AMR_PASSWORD,
+    AMR_SSO,
+    kuploy_verified_email,
+    may_renew_session,
+    may_use_academy_password,
+    signWithKuploy,
+)
 from src.services.dev.dev import isDevModeEnabled
 from src.services.security.rate_limiting import (
     check_login_rate_limit,
@@ -207,6 +214,12 @@ async def refresh(
     ``get_current_user`` — a refresh must not outlive either. Rotates the
     refresh cookie on every call; the old token's ``jti`` is marked consumed
     in Redis, and replay is treated as theft (all sessions revoked).
+
+    FORK (kuploy-learnhouse#58): a THIRD thing it must not outlive — the
+    org's Academy-password switch. Unlike the other two, that one is a
+    deliberate act by an operator, so it is the one whose effect someone
+    watches for. A password session stops renewing here; an instance-SSO or
+    magic-link session does not, which is why the token carries ``amr``.
     """
     # Rate limit refresh endpoint to prevent brute force attacks
     is_allowed, retry_after = check_refresh_rate_limit(request)
@@ -261,6 +274,16 @@ async def refresh(
     if _is_token_revoked_for_user(user.id, issued_at):
         raise credentials_exception
 
+    # FORK (kuploy-learnhouse#58): a password session stops renewing once the
+    # org turns Academy passwords off. Without this the switch removes the
+    # login form and nothing else: an open tab renews itself for up to the
+    # refresh token's 30 days, so an operator shuts the door and watches people
+    # keep walking through it. Asked BEFORE the jti is consumed, so a refused
+    # renewal does not burn the token and get a legitimate user flagged as a
+    # replay afterwards.
+    if not await may_renew_session(payload.get("amr"), user, db_session):
+        raise credentials_exception
+
     # One-time-use rotation with replay detection. Atomically mark this
     # refresh token's jti as consumed. The FIRST presentation succeeds; any
     # subsequent presentation of the SAME token (a replay) is treated as
@@ -276,11 +299,17 @@ async def refresh(
             revoke_user_sessions_before(user.id)
             raise credentials_exception
 
+    # FORK (kuploy-learnhouse#58): carry `amr` forward. Dropping it here would
+    # make every rotated token look unmarked, and one refresh later an SSO
+    # session would be refused as if it were a password one.
+    amr = payload.get("amr")
     new_access_token = create_access_token(
-        data={"sub": email},
+        data={"sub": email, **({"amr": amr} if amr else {})},
         expires_delta=JWT_ACCESS_TOKEN_EXPIRES,
     )
-    new_refresh_token = create_refresh_token(data={"sub": email})
+    new_refresh_token = create_refresh_token(
+        data={"sub": email, **({"amr": amr} if amr else {})}
+    )
 
     cookie_domain = get_cookie_domain_for_request(request)
     is_secure = is_request_secure(request)
@@ -408,17 +437,41 @@ async def login(
             },
         )
 
+    # Step 4b: FORK (kuploy-learnhouse#58). The org's own switch decides
+    # whether an Academy password still opens the door while a Kuploy instance
+    # is the sign-in; off, the default, means the instance is the only way in.
+    # The password was already proven correct, so a specific answer here
+    # reveals nothing a stranger could use -- and a learner sent back to a
+    # generic "wrong password" would try the same password again forever.
+    if not await may_use_academy_password(user, db_session):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "PASSWORD_SIGN_IN_DISABLED",
+                "message": (
+                    "Sign in with this site's account. "
+                    "Email and password are turned off here."
+                ),
+            },
+        )
+
     # Step 5: Reset failed attempts and update login info
     await reset_failed_attempts(user, db_session)
     client_ip = get_client_ip(request)
     await update_login_info(user, client_ip, db_session)
 
     # Step 6: Issue tokens
+    # FORK (kuploy-learnhouse#58): `amr` records WHICH DOOR this session came
+    # through, because `refresh` has to re-ask the Academy-password rule and
+    # cannot otherwise tell a password session from an instance-SSO one — both
+    # used to mint the identical `{"sub": email}` payload. See AMR_PASSWORD.
     access_token = create_access_token(
-        data={"sub": username},
+        data={"sub": username, "amr": AMR_PASSWORD},
         expires_delta=JWT_ACCESS_TOKEN_EXPIRES
     )
-    refresh_token = create_refresh_token(data={"sub": username})
+    refresh_token = create_refresh_token(
+        data={"sub": username, "amr": AMR_PASSWORD}
+    )
 
     set_auth_cookies(response, access_token, refresh_token, request)
 
@@ -616,11 +669,15 @@ async def third_party_login(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    # FORK (kuploy-learnhouse#58): NOT a password session. The Academy-password
+    # switch must never reach this door — turning passwords off is meant to
+    # push everyone HERE, so refusing to renew these would log out the very
+    # people the switch is for.
     access_token = create_access_token(
-        data={"sub": user.email},
+        data={"sub": user.email, "amr": AMR_SSO},
         expires_delta=JWT_ACCESS_TOKEN_EXPIRES
     )
-    refresh_token = create_refresh_token(data={"sub": user.email})
+    refresh_token = create_refresh_token(data={"sub": user.email, "amr": AMR_SSO})
 
     set_auth_cookies(response, access_token, refresh_token, request)
 
@@ -716,10 +773,19 @@ async def api_verify_email(
     """
     Verify user email with token.
 
-    On success the user is also signed in automatically: access/refresh cookies
-    are set (same as ``/login``) and the tokens are returned in the body so a
-    same-origin proxy can mirror them. This spares newly-verified users from
-    re-entering their password right after confirming their email.
+    On success the user is usually also signed in automatically: access/refresh
+    cookies are set (same as ``/login``) and the tokens are returned in the body
+    so a same-origin proxy can mirror them. This spares newly-verified users
+    from re-entering their password right after confirming their email.
+
+    FORK (kuploy-learnhouse#58): that auto sign-in is a PASSWORD DOOR, so it
+    asks the Academy-password rule exactly as ``/login`` does. Without that,
+    someone who registers with an email and a password and clicks the link in
+    their own inbox read the courses for the access token's eight hours on an
+    org whose switch is off, never touching the instance button -- and on an
+    org with open sign-up that is anybody (review 6142845795 measured it).
+    Email verification itself still happens; only the session is withheld, so
+    the body comes back with ``tokens: None`` and no cookies are set.
     """
     # Rate limit: 5 attempts per 5 minutes. Key strictly on the stable
     # user_uuid (+ org_uuid) identity, NOT on the attacker-controllable
@@ -745,12 +811,37 @@ async def api_verify_email(
         org_uuid=body.org_uuid,
     )
 
-    # Auto sign-in: issue a session exactly like /login (sub = email).
+    # FORK (kuploy-learnhouse#58): the auto sign-in is the fourth password
+    # door. Verification has already been recorded above -- the account is
+    # verified either way -- and what the switch withholds is the free
+    # session, so the caller is sent to the instance button like any other
+    # password sign-in.
+    #
+    # THE BROWSER GETS NO COOKIE, BUT NOT BECAUSE `tokens` IS NULL. The web
+    # proxy does `responseData.tokens || responseData`
+    # (`apps/web/app/api/auth/[...path]/route.ts:210`), so a null `tokens`
+    # falls through to the WHOLE BODY rather than short-circuiting. What stops
+    # the cookie is that the body has no top-level `access_token`. Add one --
+    # anything flat and token-shaped in this return -- and the proxy sets the
+    # cookie from it and this gate leaks in silence. Corrected by review
+    # 6143055118, which read the proxy instead of taking my word for it.
+    if not await may_use_academy_password(user, db_session):
+        return {
+            "message": message,
+            "user": UserRead.model_validate(user),
+            "tokens": None,
+        }
+
+    # Auto sign-in: issue a session exactly like /login -- same `sub`, and the
+    # same `amr` stamp, because this IS a password session and `refresh` has to
+    # be able to tell (see AMR_PASSWORD in services/auth/kuploy.py).
     access_token = create_access_token(
-        data={"sub": user.email},
+        data={"sub": user.email, "amr": AMR_PASSWORD},
         expires_delta=JWT_ACCESS_TOKEN_EXPIRES,
     )
-    refresh_token = create_refresh_token(data={"sub": user.email})
+    refresh_token = create_refresh_token(
+        data={"sub": user.email, "amr": AMR_PASSWORD}
+    )
     set_auth_cookies(response, access_token, refresh_token, request)
 
     return {
