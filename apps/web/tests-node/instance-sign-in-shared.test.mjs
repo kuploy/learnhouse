@@ -25,7 +25,7 @@ import assert from 'node:assert/strict'
 
 import { load, React, renderToStaticMarkup, i18nStub, iconStub } from './load-tsx.mjs'
 
-const TESTS_WRITTEN = 12
+const TESTS_WRITTEN = 14
 let ran = 0
 const t = (name, fn) => {
   ran += 1
@@ -230,13 +230,71 @@ t('the forgot page takes the helper\'s no the same way', () => {
   }).then((props) => assert.equal(props.instanceIsTheSignIn, false))
 })
 
+/** Run `fn` with the four `LEARNHOUSE_KUPLOY_*` variables set to `vars` and
+ *  nothing else, so the real resolver answers for the case a row is about. */
+function withKuployEnv(vars, fn) {
+  const env = process.env
+  process.env = { ...env }
+  for (const k of ['LEARNHOUSE_KUPLOY_CLIENT_ID', 'LEARNHOUSE_KUPLOY_ISSUER', 'LEARNHOUSE_KUPLOY_CLIENT_SECRET', 'LEARNHOUSE_KUPLOY_SITE_NAME']) delete process.env[k]
+  Object.assign(process.env, vars)
+  const done = () => {
+    process.env = env
+  }
+  try {
+    const out = fn()
+    return out && typeof out.finally === 'function' ? out.finally(done) : (done(), out)
+  } catch (e) {
+    done()
+    throw e
+  }
+}
+
+t('the forgot page hands the helper the instance name, not the org name', () => {
+  // The same gap the two login rows above close, on the third page: a stub
+  // that discards its argument cannot see WHICH value is passed, and
+  // `isInstanceTheSignIn(org?.name)` is a truthy string on every org. Every
+  // learner would then read "your account is on the operator's instance"
+  // instead of being handed the reset form. So this one runs against the real
+  // module, with no instance configured.
+  return withKuployEnv({}, () =>
+    forgotProps(load('services/auth/kuploy.ts')).then((props) =>
+      assert.equal(
+        props.instanceIsTheSignIn,
+        false,
+        'the forgot page called the instance the sign-in on an org that has none, so it passed something other than the name'
+      )
+    )
+  )
+})
+
+t('and the other direction, so a page passing nothing at all is not a no', () => {
+  // Without this, `isInstanceTheSignIn(undefined)` on the third page is green:
+  // the row above deletes the variables, so a null name and no argument give
+  // the same false. A learner who should read the instance sentence would get
+  // the reset form that sends her an email she cannot act on (#58).
+  return withKuployEnv(
+    {
+      LEARNHOUSE_KUPLOY_CLIENT_ID: 'id',
+      LEARNHOUSE_KUPLOY_ISSUER: 'https://gokagny.com',
+      LEARNHOUSE_KUPLOY_CLIENT_SECRET: 's',
+    },
+    () =>
+      forgotProps(load('services/auth/kuploy.ts')).then((props) =>
+        assert.equal(
+          props.instanceIsTheSignIn,
+          true,
+          'the forgot page said no with the instance configured, so it passed something other than the name'
+        )
+      )
+  )
+})
+
 t('`configured` and a name are the same fact, which is what lets the helper stand in for it', () => {
   // Three pages now ask the helper about `siteName` and nothing reads
   // `configured` any more. The two fields standing or falling together is the
   // reason that is not a change in meaning -- so it is asserted here rather
   // than left to the one #84 row that happens to need the name for a button.
   const { resolveKuploySignIn, isInstanceTheSignIn } = load('services/auth/kuploy.ts')
-  const env = process.env
   const cases = [
     {},
     { LEARNHOUSE_KUPLOY_CLIENT_ID: 'id' },
@@ -246,20 +304,15 @@ t('`configured` and a name are the same fact, which is what lets the helper stan
     { LEARNHOUSE_KUPLOY_CLIENT_ID: 'id', LEARNHOUSE_KUPLOY_ISSUER: 'https://gokagny.com', LEARNHOUSE_KUPLOY_CLIENT_SECRET: 's' },
     { LEARNHOUSE_KUPLOY_CLIENT_ID: 'id', LEARNHOUSE_KUPLOY_ISSUER: 'https://gokagny.com', LEARNHOUSE_KUPLOY_CLIENT_SECRET: 's', LEARNHOUSE_KUPLOY_SITE_NAME: 'Kagny' },
   ]
-  try {
-    for (const vars of cases) {
-      process.env = { ...env }
-      for (const k of ['LEARNHOUSE_KUPLOY_CLIENT_ID', 'LEARNHOUSE_KUPLOY_ISSUER', 'LEARNHOUSE_KUPLOY_CLIENT_SECRET', 'LEARNHOUSE_KUPLOY_SITE_NAME']) delete process.env[k]
-      Object.assign(process.env, vars)
+  for (const vars of cases) {
+    withKuployEnv(vars, () => {
       const { configured, siteName } = resolveKuploySignIn()
       assert.equal(
         isInstanceTheSignIn(siteName),
         configured,
         `the pair came apart on ${JSON.stringify(vars)}: configured=${configured}, siteName=${JSON.stringify(siteName)}`
       )
-    }
-  } finally {
-    process.env = env
+    })
   }
 })
 

@@ -54,9 +54,10 @@ interface InviteOnlySignUpProps {
   // this Academy. Resolved in the server component and handed down. True hides
   // the Google button here, so sign-up and sign-in offer the same doors.
   //
-  // FORK (kuploy-learnhouse#96): neither page works this out any more. Both ask
-  // `isInstanceTheSignIn` in `services/auth/kuploy.ts`, which is what makes the
-  // two answers the same answer rather than two that happen to agree.
+  // FORK (kuploy-learnhouse#96): none of the three pages that need this fact
+  // works it out any more. `/login`, this one and `/auth/forgot` all ask
+  // `isInstanceTheSignIn` in `services/auth/kuploy.ts`, which is what makes
+  // their answers one answer rather than three that happen to agree.
   instanceIsTheSignIn: boolean
 }
 
