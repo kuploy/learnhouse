@@ -237,6 +237,11 @@ function withKuployEnv(vars, fn) {
   process.env = { ...env }
   for (const k of ['LEARNHOUSE_KUPLOY_CLIENT_ID', 'LEARNHOUSE_KUPLOY_ISSUER', 'LEARNHOUSE_KUPLOY_CLIENT_SECRET', 'LEARNHOUSE_KUPLOY_SITE_NAME']) delete process.env[k]
   Object.assign(process.env, vars)
+  // No row holds the async restore: drop `.finally(done)` and the suite is
+  // still 72/72, because every row after an async one either sets all four
+  // variables or deletes them. It earns its place the day a row reads the
+  // environment without setting it first, so treat it as insurance, not as
+  // something a failing test will tell you about.
   const done = () => {
     process.env = env
   }
