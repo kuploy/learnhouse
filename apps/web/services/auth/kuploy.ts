@@ -54,6 +54,26 @@ export function resolveKuploySignIn(): KuploySignIn {
 }
 
 /**
+ * FORK (kuploy-learnhouse#96): whether the Kuploy instance is this Academy's
+ * sign-in, answered in ONE place because two pages act on the answer.
+ *
+ * `/login` and `/auth/signup` both decide which doors to show from it, and
+ * before this they each worked it out themselves -- `kuployName !== null` on
+ * one page and `(props.kuployName ?? null) !== null` on the other. The same
+ * answer, in two spellings, with nothing to make them stay the same. Change
+ * the rule on one page and the other keeps the old one, no test fails, and a
+ * learner signs up by a door she cannot come back through.
+ *
+ * `siteName` is null on every path `resolveKuploySignIn` refuses and the
+ * site's own name on the one it accepts, so a name is exactly the same fact
+ * as `configured`. An absent prop is a no: a page that forgot to pass it must
+ * not read as a yes.
+ */
+export function isInstanceTheSignIn(kuployName: string | null | undefined): boolean {
+  return (kuployName ?? null) !== null
+}
+
+/**
  * FORK (kuploy-learnhouse#84): whether this org still accepts a password, so
  * the sign-up form can stop offering one it knows will be refused.
  *
