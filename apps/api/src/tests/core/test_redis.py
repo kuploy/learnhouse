@@ -424,3 +424,27 @@ class TestAQueryParameterPasswordHoldingASpace:
             "Error 61 connecting to redis:6379", "redis://redis:6379/0?password=e"
         )
         assert out == "Error 61 connecting to redis:6379"
+
+
+class TestAnAtInAQueryPasswordDoesNotWreckTheMessage:
+    """The `@` finding from review 6162067837, measured on the Python side.
+    `rfind("@")` over the whole string spliced the host and the query into one
+    "password": `redis://h:6399/0?password=p@ss` turned the message into
+    `redis://h:***@ss`, which both wrecks the text and leaves `ss` behind."""
+
+    def test_the_message_survives_and_the_password_goes(self):
+        conn = "redis://h:6399/0?password=p@ss"
+        out = redis_module._redact(f"tried {conn} and failed", conn)
+        assert out == "tried redis://h:6399/0?password=*** and failed"
+
+    def test_a_raw_slash_in_the_userinfo_is_still_redacted(self):
+        # No live string needs this row: redis-py 8.0.0 refuses this URL
+        # outright, and its message is only "Port could not be cast to integer
+        # value as 'pa'", which does not echo the URL -- so nothing in the API
+        # hands this text to `_redact` today. The row is here because `text` is
+        # whatever a caller passes, and because it is what holds the bound at
+        # `?` rather than the first `/`. Widen the bound and this goes red.
+        conn = "redis://default:pa/ss@redis:6379/0"
+        out = redis_module._redact(f"cannot parse {conn}", conn)
+        assert "pa/ss" not in out
+        assert out == "cannot parse redis://default:***@redis:6379/0"

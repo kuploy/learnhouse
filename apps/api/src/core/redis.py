@@ -38,8 +38,10 @@ def _redact(text: str, conn_string: Optional[str]) -> str:
     A connection error may echo the URL it was given, and that URL carries the
     Redis password. Four passes, because each can fire alone:
 
-    1. the password read out of the connection string we were handed, replaced
-       verbatim between the `:` and `@` that delimit it;
+    1. the userinfo password of the connection string we were handed, replaced
+       verbatim between the `:` and `@` that delimit it. Read from everything
+       before the query only, because `@` is legal in a query-string password;
+       a raw `/` in a password needs no pass of its own -- see below;
     2. the same string's query-parameter password, also verbatim — this one
        exists because a password may hold a space, which the generic pass
        below stops at;
@@ -49,11 +51,29 @@ def _redact(text: str, conn_string: Optional[str]) -> str:
     """
     out = text
     if conn_string:
-        at = conn_string.rfind("@")
+        # Everything before the query, and no further. `@` is legal in a
+        # query-string password, so searching the whole string for the last
+        # `@` spliced the host and the query into one "password": measured,
+        # `redis://h:6399/0?password=p@ss` made the message read
+        # `redis://h:***@ss`, which wrecks the text and leaves `ss` behind.
+        #
+        # The bound is `?` and not the first `/`, which leaves a raw `/` in
+        # the password inside the slice. No live string needs that: redis-py
+        # 8.0.0 refuses `redis://default:pa/ss@h:6379/0` outright, and its
+        # message is only "Port could not be cast to integer value as 'pa'",
+        # which does not echo the URL at all -- measured, both of them. So do
+        # not add a pass for a raw `/`; this one already covers it, and it is
+        # kept only because `text` is whatever a caller hands us. If any
+        # message ever does carry the URL whole, the password still goes.
+        _start = conn_string.find("//")
+        _rest = "" if _start == -1 else conn_string[_start + 2 :]
+        _bound = re.search(r"[?#]", _rest)
+        _authority = _rest if _bound is None else _rest[: _bound.start()]
+        at = _authority.rfind("@")
         if at != -1:
-            colon = conn_string.find(":", conn_string.find("//") + 2)
+            colon = _authority.find(":")
             if colon != -1 and colon < at:
-                secret = conn_string[colon + 1 : at]
+                secret = _authority[colon + 1 : at]
                 if secret:
                     # Anchored on the `:` and `@` that delimit it in a URL,
                     # not taken out wherever it appears. A password of `e`

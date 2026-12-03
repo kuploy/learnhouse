@@ -37,7 +37,7 @@ vi.mock('../src/services/docker.js', () => ({
   listDeploymentContainers: () => [],
 }))
 
-const { redisPingArgv, explainRedisPing, redactUrlPassword, connStringPassword, connStringCredentials, healthCommand } = await import('../src/commands/health.js')
+const { redisPingArgv, explainRedisPing, redactUrlPassword, connStringCredentials, healthCommand } = await import('../src/commands/health.js')
 
 const CONN = 'redis://default:s3cr3t@redis:6379/0'
 
@@ -228,22 +228,30 @@ describe('the password never reaches the operator’s screen', () => {
   })
 })
 
-describe('connStringPassword — the one question every claim rests on', () => {
+describe('the password we send — the one question every claim rests on', () => {
+  const pw = (s?: string) => connStringCredentials(s).password
+
   it('reads a password out of a URL that has one', () => {
-    expect(connStringPassword(CONN)).toBe('s3cr3t')
+    expect(pw(CONN)).toBe('s3cr3t')
   })
 
-  it('a password holding a slash comes back whole', () => {
-    expect(connStringPassword('redis://default:pa/ss@redis:6379/0')).toBe('pa/ss')
+  it('a password holding a slash comes back whole, written the way it must be', () => {
+    // `%2F` is how an operator writes a `/`. A raw one is not a working
+    // string at all: redis-py 8.0.0 refuses
+    // `redis://default:pa/ss@h:6379/0` with "Port could not be cast to
+    // integer value as 'pa'". That message does not echo the URL either, so a
+    // raw slash reaches nothing live -- it is only held by the redaction row
+    // above, which is what keeps the bound at `?` rather than the first `/`.
+    expect(pw('redis://default:pa%2Fss@redis:6379/0')).toBe('pa/ss')
   })
 
   it('what setup writes has none', () => {
-    expect(connStringPassword('redis://redis:6379/learnhouse')).toBeUndefined()
-    expect(connStringPassword('redis://redis:6379/0')).toBeUndefined()
+    expect(pw('redis://redis:6379/learnhouse')).toBeUndefined()
+    expect(pw('redis://redis:6379/0')).toBeUndefined()
   })
 
   it('no string at all has none', () => {
-    expect(connStringPassword(undefined)).toBeUndefined()
+    expect(pw(undefined)).toBeUndefined()
   })
 })
 
@@ -356,5 +364,69 @@ describe('a query-parameter password holding a space', () => {
       'redis://redis:6379/0?password=e',
     )
     expect(out).toBe('Error 61 connecting to redis:6379')
+  })
+})
+
+describe('URL-decoding, which lifting the password out of -u made ours', () => {
+  // redis-cli decoded the URL it was handed. Sending the credentials as flags
+  // took that job off it, so every one of these is what redis-py 8.0.0 reads
+  // from the same string, measured against its own parser.
+  const pw = (s: string) => connStringCredentials(s).password
+
+  it('a space written as a space', () => {
+    expect(pw('redis://h:6399/0?password=my pass')).toBe('my pass')
+  })
+
+  it('a space written as %20', () => {
+    expect(pw('redis://h:6399/0?password=a%20b')).toBe('a b')
+  })
+
+  it('a space written as + — a `+` is a space in a query string', () => {
+    expect(pw('redis://h:6399/0?password=a+b')).toBe('a b')
+  })
+
+  it('a slash in the userinfo, written %2F as it must be', () => {
+    expect(pw('redis://:a%2Fb@h/0')).toBe('a/b')
+  })
+
+  it('an @ in the userinfo, written %40', () => {
+    expect(pw('redis://:p%40ss@h/0')).toBe('p@ss')
+  })
+
+  it('an @ in a query-string password, which needs no escaping', () => {
+    expect(pw('redis://h:6399/0?password=p@ss')).toBe('p@ss')
+  })
+
+  it('an @ in some other parameter is not a password', () => {
+    // The `@` finding from review 6162067837: a bare `@` anywhere in the
+    // string used to read as userinfo and invent a password.
+    expect(connStringCredentials('redis://h:6399/0?note=a@b')).toEqual({})
+  })
+
+  it('the flags carry the decoded password, not the raw slice', () => {
+    expect(redisPingArgv('redis://h:6399/0?password=my pass')).toEqual([
+      'redis-cli', '--no-auth-warning', '-u', 'redis://h:6399/0?password=my pass',
+      '-a', 'my pass', 'ping',
+    ])
+  })
+
+  it('the username is decoded too, and reaches --user decoded', () => {
+    // Measured on redis-py 8.0.0: `redis://bo%20b:pw@h/0` authenticates as
+    // `bo b`, and `?username=bo%20b` the same. Sending `bo%20b` as the
+    // username is a different user as far as Redis ACLs are concerned.
+    expect(connStringCredentials('redis://bo%20b:pw@h/0')).toEqual({
+      username: 'bo b',
+      password: 'pw',
+    })
+    expect(redisPingArgv('redis://bo%20b:pw@h/0')).toEqual([
+      'redis-cli', '--no-auth-warning', '-u', 'redis://h/0',
+      '--user', 'bo b', '-a', 'pw', 'ping',
+    ])
+  })
+
+  it('and the userinfo still goes, decoded, with the URL cut', () => {
+    expect(redisPingArgv('redis://:a%2Fb@h/0')).toEqual([
+      'redis-cli', '--no-auth-warning', '-u', 'redis://h/0', '-a', 'a/b', 'ping',
+    ])
   })
 })

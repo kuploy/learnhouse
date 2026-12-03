@@ -17,7 +17,11 @@ function pass(msg: string): string { return `${pc.green('●')} ${msg}` }
 function fail(msg: string): string { return `${pc.red('●')} ${msg}` }
 
 /**
- * The password a Redis URL carries, or undefined when it carries none.
+ * The username and password a Redis URL carries, read the way redis-py reads
+ * them, because the point of this check is to reach Redis the way the API does.
+ *
+ * Both come back decoded. redis-cli used to do that decoding, when the whole
+ * URL went to `-u`; sending the credentials as flags made it ours.
  *
  * `setup` writes `redis://redis:6379/learnhouse` for a local Redis
  * (templates/env.ts) and `redis://redis:6379/0` for EE (templates/ee.ts), and
@@ -30,30 +34,74 @@ export function connStringCredentials(
   connString?: string,
 ): { username?: string; password?: string } {
   if (!connString) return {}
-  const at = connString.lastIndexOf('@')
-  const colon = connString.indexOf(':', connString.indexOf('//') + 2)
-  if (at !== -1 && colon !== -1 && colon < at) {
-    const user = connString.slice(connString.indexOf('//') + 2, colon)
-    const secret = connString.slice(colon + 1, at)
+  let url: URL
+  try {
+    url = new URL(connString)
+  } catch {
+    return {}
+  }
+  // Lifting the password out of `-u` moved URL-decoding from redis-cli to us,
+  // so we have to do it. `URL.password` is still percent-encoded; redis-py
+  // decodes. Measured on redis-py 8.0.0: `redis://:a%2Fb@h/0` authenticates
+  // with `a/b`, and `%2F` is what an operator must write for a `/`.
+  if (url.password) {
     // An empty username is NOT `default`: redis-py leaves `username` None for
     // `redis://:pw@host` and sends a plain `AUTH pw`, so we must too.
-    if (secret) return { username: user || undefined, password: secret }
+    return {
+      username: url.username ? decodeOrRaw(url.username) : undefined,
+      password: decodeOrRaw(url.password),
+    }
   }
-  // The query form. Measured on redis-py 8.0.0: `?username=` and `?password=`
-  // are read, `?auth=` is not, and neither name is read in upper case. The
-  // userinfo password above wins over `?password=`, which is why this comes
-  // second.
-  const q = (name: string) => {
-    const m = connString!.match(new RegExp(`[?&]${name}=([^&\\s]+)`))
-    return m ? m[1] : undefined
-  }
-  const password = q('password')
-  return password ? { username: q('username'), password } : {}
+  // The query form, which the userinfo above wins over — the same precedence
+  // redis-py has. `searchParams` decodes, and a `+` is a space there as it is
+  // to redis-py: `?password=a+b` and `?password=a%20b` both give `a b`.
+  //
+  // Case-sensitive, and `auth=` is not looked up, because redis-py reads
+  // neither. Measured on redis-py 8.0.0: `?PASSWORD=x` and `?auth=x` both
+  // leave `password` None. Sending a password redis-py would not send would
+  // make this check lie in the other direction.
+  const password = url.searchParams.get('password')
+  if (!password) return {}
+  return { username: url.searchParams.get('username') ?? undefined, password }
 }
 
-/** The password only, for the redaction pass that anchors on `:secret@`. */
-export function connStringPassword(connString?: string): string | undefined {
-  return connStringCredentials(connString).password
+/** `decodeURIComponent` that gives the raw text back on a malformed escape. */
+function decodeOrRaw(s: string): string {
+  try {
+    return decodeURIComponent(s)
+  } catch {
+    return s
+  }
+}
+
+/**
+ * The userinfo password exactly as it appears in the string — the raw text a
+ * message echoing the URL will contain, which is what redaction has to match.
+ *
+ * Bounded to everything before the query. `@` is legal in a query-string
+ * password, so searching the whole string for the last `@` spliced the host and
+ * the query into one "password": measured, `redis://h:6399/0?password=p@ss`
+ * made the message read `redis://h:***@ss`.
+ *
+ * The bound is `?` and not the first `/`, which leaves a raw `/` in the password
+ * inside the slice. No live string needs that: redis-py 8.0.0 refuses
+ * `redis://default:pa/ss@h:6379/0` outright, and its message is only "Port could
+ * not be cast to integer value as 'pa'", which does not echo the URL at all --
+ * measured, both of them. So do not add a pass for a raw `/`; this one already
+ * covers it, and it is kept only because the text we redact is whatever a caller
+ * hands us. If any message ever does carry the URL whole, the password still goes.
+ */
+function rawUserinfoPassword(connString: string): string | undefined {
+  const start = connString.indexOf('//')
+  if (start === -1) return undefined
+  const rest = connString.slice(start + 2)
+  const end = rest.search(/[?#]/)
+  const authority = end === -1 ? rest : rest.slice(0, end)
+  const at = authority.lastIndexOf('@')
+  if (at === -1) return undefined
+  const colon = authority.indexOf(':')
+  if (colon === -1 || colon > at) return undefined
+  return authority.slice(colon + 1, at) || undefined
 }
 
 /**
@@ -65,12 +113,14 @@ export function connStringPassword(connString?: string): string | undefined {
  */
 export function redactUrlPassword(text: string, connString?: string): string {
   let out = text
-  const secret = connStringPassword(connString)
+  const secret = connString ? rawUserinfoPassword(connString) : undefined
   if (secret) {
-    // The password we actually hold, taken out between the `:` and `@` that
-    // delimit it in a URL. It is anchored on those two characters, which is
-    // why it can see a password holding a `/`, a space or an `@` where the
-    // URL-shape regex below cannot. Anchoring is also the limit: the same
+    // The userinfo password exactly as the string spells it, taken out
+    // between the `:` and `@` that delimit it. Raw, not decoded: the message
+    // echoes the URL, so `%2F` is what is sitting in the text. Anchored on
+    // those two characters, which is why it can see a password holding a `/`,
+    // a space or an `@` where the URL-shape regex below cannot. Anchoring is
+    // also the limit: the same
     // password sitting anywhere else in the message comes through whole. A
     // reviewer measured `AUTH failed for password 'pa/ss'` doing exactly
     // that. redis-py's auth errors do not echo the password, and shredding
@@ -136,8 +186,12 @@ export function redisPingArgv(connString: string | undefined): string[] {
   // the API connected and this check saying the password was refused.
   // `?password=` is a third form redis-py reads and redis-cli ignores.
   //
-  // The userinfo has to go: a URL that carries it beats `-a` on the same
-  // command line, measured.
+  // The userinfo has to go, but only a userinfo carrying a PASSWORD beats `-a`
+  // on the same command line. Measured on redis-cli 7.2.3:
+  // `-u redis://ss@h:6399/0 -a p@ss` answers PONG, so a userinfo with no colon
+  // is ignored rather than read as a username, while `--user ss -a p@ss`
+  // answers WRONGPASS. Stripping it is right either way -- the flags below are
+  // the only credentials we want sent -- and the reason is that narrow.
   //
   // Not covered: a `unix://` string. redis-cli 7.2.3 answers
   // `Invalid URI scheme` to `-u unix://...` whatever the credentials are, and
