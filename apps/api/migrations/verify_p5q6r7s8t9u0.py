@@ -366,6 +366,27 @@ with Session(engine) as s:
          "SELECT COUNT(*) FROM certificateuser WHERE user_id = :u", {"u": passer}, 1),
     ]
 
+    # 10. A course with nothing in its activity list at all. This is the case
+    #     the ``total_activities and`` term in the re-count guard decides, and
+    #     the only one that tells the two branches apart. As written the term
+    #     makes ``0 and ...`` falsy, the ``continue`` is skipped and the
+    #     certificate goes -- which is right, because a course with no listed
+    #     activities is never owed one. Drop the term and ``0 >= 0`` is true,
+    #     the ``continue`` runs, and the certificate stays.
+    cid = mk_course(s, "course_with_no_listed_activities")
+    uid = mk_user(s)
+    a_unlisted = mk_activity(s, cid, listed_in_course=False)
+    mk_lab(s, cid, a_unlisted, uid, grade=10)
+    step_unlisted = mk_step(s, uid, cid, a_unlisted)
+    mk_cert(s, cid, uid)
+    EXTRA += [
+        ("empty_course:the failed step flips",
+         "SELECT complete FROM trailstep WHERE id = :i",
+         {"i": step_unlisted}, False),
+        ("empty_course:the certificate goes",
+         "SELECT COUNT(*) FROM certificateuser WHERE user_id = :u", {"u": uid}, 0),
+    ]
+
 print(f"seeded {len(EXTRA)} extra assertions")
 
 # ------------------------------------------------------- run only the revision

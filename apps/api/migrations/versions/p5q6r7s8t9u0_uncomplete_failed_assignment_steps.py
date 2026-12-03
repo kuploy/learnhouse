@@ -149,14 +149,19 @@ def upgrade() -> None:
             ),
             {"user_id": user_id, "course_id": course_id, "yes": True},
         ).scalar() or 0
-        # ``total_activities and`` only decides a course with no listed
-        # activities, and dropping it changes nothing a test can see: it would
-        # then delete the certificate instead of keeping it, and deleting is
-        # also right. A course with no activities is never owed one --
-        # ``check_course_completion_and_create_certificate`` and
-        # ``is_course_fully_completed`` both return False there
-        # (``src/services/courses/certifications.py:426`` and ``:471``). The
-        # term stays because it says so, not because a case needs it.
+        # ``total_activities and`` only decides a course with nothing in its
+        # activity list, and it is what makes that course lose the certificate.
+        # With the term, ``0 and ...`` is falsy, the ``continue`` is skipped and
+        # the DELETE below runs. Drop the term and ``0 >= 0`` is true, the
+        # ``continue`` runs, and the certificate stays.
+        #
+        # Losing it is right: a course with no listed activities is never owed a
+        # certificate in the first place. ``is_course_fully_completed`` returns
+        # False there (``src/services/courses/certifications.py:426``) and so
+        # does ``check_course_completion_and_create_certificate`` (``:471``).
+        #
+        # The verifier's ``empty_course:*`` rows hold this: as written the
+        # certificate count is 0, and without the term it is 1.
         if total_activities and completed >= total_activities:
             continue
         bind.execute(
