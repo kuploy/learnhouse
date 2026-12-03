@@ -114,11 +114,30 @@ assume it will get there on its own**. A restart or a slow moment recovers; a
 wrong password, a full instance or a replica that will not accept writes waits
 for you.
 
-**The class in the log line is what tells you, not the health check.**
-`learnhouse health` only pings Redis, so a full instance or a read-only replica
-answers it normally and the Redis line comes back green while every limit keeps
-refusing. It is the right check for "is Redis up at all" and blind to the rest.
-To confirm the two that wait for you:
+**"Redis connection string not found" now means what it says.** Until
+recently that message came back whether the setting was missing or merely
+broken, which sent people looking for something that was already there. Two
+different messages now:
+
+- **"Redis connection string not found"** — there is no setting. Add
+  `LEARNHOUSE_REDIS_CONNECTION_STRING` to your `.env`.
+- **"Redis is configured but its connection could not be established"** — the
+  setting is there and does not work. The reason is in the app's own log, as a
+  warning, with any password taken out of it.
+
+**A wrong password shows up in the health check.** The Redis line connects with
+the credentials from `LEARNHOUSE_REDIS_CONNECTION_STRING`, the same ones the
+app uses, so if Redis refuses them you are told so and told to compare that
+password against Redis's own `requirepass`. It used to ping without any
+password at all, which Redis answered happily while refusing the app.
+
+If that setting is not in your `.env`, the line says so: the ping then tests
+nothing about the password, because there is none to test with.
+
+**For the rest, the class in the log line is what tells you, not the health
+check.** A full instance or a read-only replica answers the ping normally, so
+the Redis line comes back green while every limit keeps refusing. To confirm
+those two:
 
 ```
 redis-cli INFO memory       # used_memory against maxmemory
