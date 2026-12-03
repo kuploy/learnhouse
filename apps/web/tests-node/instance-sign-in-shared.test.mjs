@@ -260,10 +260,12 @@ function withKuployEnv(vars, fn) {
 t('the forgot page hands the helper the instance name, not the org name', () => {
   // The same gap the two login rows above close, on the third page: a stub
   // that discards its argument cannot see WHICH value is passed, and
-  // `isInstanceTheSignIn(org?.name)` is a truthy string on every org. Every
-  // learner would then read "your account is on the operator's instance"
-  // instead of being handed the reset form. So this one runs against the real
-  // module, with no instance configured.
+  // `isInstanceTheSignIn(org?.name)` is a truthy string on every org. The
+  // prop does not decide which form she gets: `forgot.tsx` reads it at :58,
+  // inside `onSubmit`, after `sendResetLink` has already fired at :53. It
+  // decides the SENTENCE she reads afterwards. So every learner would be told
+  // to use the sign-in page, including the ones whose reset really did send a
+  // code. This row runs against the real module, with no instance configured.
   return withKuployEnv({}, () =>
     forgotProps(load('services/auth/kuploy.ts')).then((props) =>
       assert.equal(
@@ -278,9 +280,10 @@ t('the forgot page hands the helper the instance name, not the org name', () => 
 t('and the other direction, so a page passing nothing at all is not a no', () => {
   // Without this, `isInstanceTheSignIn(undefined)` on the third page is green:
   // the row above deletes the variables, so a null name and no argument give
-  // the same false. The harm is the page telling a learner the wrong thing:
-  // one whose account lives on the operator's instance would be handed the
-  // reset form instead of being told where to sign in.
+  // the same false. The harm is the sentence, not the form: she submits the
+  // same form and the request fires either way, and what she reads afterwards
+  // is the check-your-email line instead of `auth.reset_use_sign_in_message`,
+  // which is the one that tells her where her account actually lives.
   return withKuployEnv(
     {
       LEARNHOUSE_KUPLOY_CLIENT_ID: 'id',
