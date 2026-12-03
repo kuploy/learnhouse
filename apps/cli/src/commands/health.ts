@@ -17,6 +17,25 @@ function pass(msg: string): string { return `${pc.green('●')} ${msg}` }
 function fail(msg: string): string { return `${pc.red('●')} ${msg}` }
 
 /**
+ * The password a Redis URL carries, or undefined when it carries none.
+ *
+ * `setup` writes `redis://redis:6379/learnhouse` for a local Redis
+ * (templates/env.ts) and `redis://redis:6379/0` for EE (templates/ee.ts), and
+ * the container it writes runs `redis-server --appendonly yes` with no
+ * `requirepass` (templates/docker-compose.ts). So a connection string being
+ * present says nothing about a password being in it, and every line that
+ * claims credentials were tested has to ask this instead.
+ */
+export function connStringPassword(connString?: string): string | undefined {
+  if (!connString) return undefined
+  const at = connString.lastIndexOf('@')
+  const colon = connString.indexOf(':', connString.indexOf('//') + 2)
+  if (at === -1 || colon === -1 || colon >= at) return undefined
+  const secret = connString.slice(colon + 1, at)
+  return secret || undefined
+}
+
+/**
  * Take any password out of text that is about to be printed.
  *
  * `redis-cli` can quote the URI it was given back at you, and that URI carries
@@ -25,17 +44,18 @@ function fail(msg: string): string { return `${pc.red('●')} ${msg}` }
  */
 export function redactUrlPassword(text: string, connString?: string): string {
   let out = text
-  if (connString) {
-    // The password we actually hold, taken out by position. This pass is the
-    // only one that can see a password holding a `/`, a space or an `@`: the
-    // URL-shape regex below matches none of those, so it leaves such a
-    // password whole.
-    const at = connString.lastIndexOf('@')
-    const colon = connString.indexOf(':', connString.indexOf('//') + 2)
-    if (at !== -1 && colon !== -1 && colon < at) {
-      const secret = connString.slice(colon + 1, at)
-      if (secret) out = out.split(secret).join('***')
-    }
+  const secret = connStringPassword(connString)
+  if (secret) {
+    // The password we actually hold, taken out between the `:` and `@` that
+    // delimit it in a URL. This pass is the only one that can see a password
+    // holding a `/`, a space or an `@`: the URL-shape regex below matches
+    // none of those, so it leaves such a password whole.
+    //
+    // Anchored, not replaced wherever it appears: a password of `e` would
+    // otherwise turn "Error 61 connecting to redis:6379" into
+    // "Error 61 conn***cting to r***dis:6379", and a password of `6379` would
+    // hide the port. What the server said is the operator's diagnostic.
+    out = out.split(`:${secret}@`).join(':***@')
   }
   return out.replace(/(\/\/[^/\s:@]*:)[^/\s@]+(@)/g, '$1***$2')
 }
@@ -43,10 +63,21 @@ export function redactUrlPassword(text: string, connString?: string): string {
 /**
  * The `redis-cli` argv that reaches Redis the way the API does (#89).
  *
- * The old check ran a bare `redis-cli ping` inside the Redis container, which
- * authenticates not at all. The API authenticates from the connection string
- * instead. So Redis would answer the ping and refuse the API, and the
- * operator's only green light said Redis was fine.
+ * The old check ran a bare `redis-cli ping` inside the container, which
+ * authenticates not at all (`git show origin/dev:apps/cli/src/commands/health.ts`,
+ * step 3). What that costs is not what #89 says. Measured on
+ * redis:7.2.3-alpine:
+ *
+ * - No `requirepass`, which is what `setup` writes: the bare ping and the API
+ *   do the same thing and both get PONG. Nothing was wrong and nothing is.
+ * - A `requirepass` the operator set by hand: the bare ping is answered
+ *   `NOAUTH Authentication required.` whatever the API's own password is. So
+ *   the old check went RED on a correctly configured instance, and red again
+ *   on a wrong password, and the operator could not tell the two apart.
+ *
+ * Pinging with the API's own connection string separates them: the right
+ * password answers PONG, the wrong one `AUTH failed: WRONGPASS`, and the line
+ * says which. It does not turn a green into a red -- #89 has that backwards.
  *
  * With no connection string to use we still ping, because a Redis that is not
  * answering at all is worth saying; `explainRedisPing` is then told that no
@@ -80,19 +111,30 @@ export function explainRedisPing(
   connString?: string,
 ): { ok: boolean; message: string } {
   const text = redactUrlPassword(output.trim(), connString)
-  const authenticated = Boolean(connString)
+  // Not `Boolean(connString)`: on every install `setup` writes, the string is
+  // present and carries no password, so that would have claimed credentials
+  // were tested when none were sent.
+  const authenticated = Boolean(connStringPassword(connString))
   const fix =
     "compare the password in LEARNHOUSE_REDIS_CONNECTION_STRING against Redis's requirepass"
   if (text === 'PONG') {
     return authenticated
       ? { ok: true, message: "Redis responding, with the credentials the API uses" }
-      : {
-        ok: true,
-        message:
-            'Redis responding — no credentials tested, because '
-            + 'LEARNHOUSE_REDIS_CONNECTION_STRING is not in .env. The API may still '
-            + 'take one from config.yaml, and this ping does not check that one.',
-      }
+      : connString
+        ? {
+          ok: true,
+          message:
+              'Redis responding — no password tested, because the '
+              + 'LEARNHOUSE_REDIS_CONNECTION_STRING in .env carries none. That is '
+              + 'what setup writes, so this is the normal case.',
+        }
+        : {
+          ok: true,
+          message:
+              'Redis responding — no credentials tested, because '
+              + 'LEARNHOUSE_REDIS_CONNECTION_STRING is not in .env. The API may still '
+              + 'take one from config.yaml, and this ping does not check that one.',
+        }
   }
   if (/no password is set/i.test(text)) {
     return {
@@ -101,10 +143,19 @@ export function explainRedisPing(
     }
   }
   if (/NOAUTH|WRONGPASS|AUTH failed|invalid password|without any password/i.test(text)) {
-    return {
-      ok: false,
-      message: `Redis refused the credentials the API uses — ${fix}`,
-    }
+    // A wrong password puts `NOAUTH Authentication required.` on stdout and
+    // `AUTH failed: WRONGPASS ...` on stderr, so this branch is what carries
+    // a refusal. Sending no password gets the same stdout, which is why the
+    // message asks whether one was sent rather than assuming it was.
+    return authenticated
+      ? { ok: false, message: `Redis refused the credentials the API uses — ${fix}` }
+      : {
+        ok: false,
+        message:
+            'Redis wants a password and this check sent none, because the '
+            + 'LEARNHOUSE_REDIS_CONNECTION_STRING in .env carries none. Put the '
+            + "password Redis's requirepass is set to in that setting.",
+      }
   }
   return { ok: false, message: `Redis returned: ${text || 'nothing'}` }
 }

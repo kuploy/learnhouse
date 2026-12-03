@@ -26,6 +26,11 @@ _pool: Optional[redis.ConnectionPool] = None
 # cause was logged at debug, which their instance does not run at.
 _pool_error: Optional[str] = None
 
+# The connection string the live pool was built from, so a failure later in
+# `get_redis_client` can redact the password by position too, not only by URL
+# shape. Without it that path leaves a password holding a `/` whole.
+_pool_conn_string: Optional[str] = None
+
 
 def _redact(text: str, conn_string: Optional[str]) -> str:
     """Take any password out of `text` before it reaches a log.
@@ -43,37 +48,65 @@ def _redact(text: str, conn_string: Optional[str]) -> str:
             if colon != -1 and colon < at:
                 secret = conn_string[colon + 1 : at]
                 if secret:
-                    out = out.replace(secret, "***")
+                    # Anchored on the `:` and `@` that delimit it in a URL,
+                    # not taken out wherever it appears. A password of `e`
+                    # would otherwise turn "Error 61 connecting to redis:6379"
+                    # into "Error 61 conn***cting to r***dis:6379", and a
+                    # password of `6379` would hide the port. This line is the
+                    # only diagnostic the operator gets.
+                    out = out.replace(f":{secret}@", ":***@")
     return re.sub(r"(//[^/\s:@]*:)[^/\s@]+(@)", r"\1***\2", out)
 
 
 def _build_pool() -> Optional[redis.ConnectionPool]:
-    global _pool_error
-    _pool_error = None
-    conn_string = None
+    """Build the shared pool, recording why if it could not be built.
+
+    The reason is assigned ONCE, at the end. Clearing it at the top would let
+    a request arriving mid-rebuild read the cleared value and be told nothing
+    is configured on an instance that is.
+    """
+    global _pool_error, _pool_conn_string
+    pool: Optional[redis.ConnectionPool] = None
+    error: Optional[str] = None
+    conn_string: Optional[str] = None
     try:
         config = get_learnhouse_config()
-        conn_string = config.redis_config.redis_connection_string
-        if not conn_string:
-            return None
-        return redis.ConnectionPool.from_url(
-            conn_string,
-            max_connections=20,
-            socket_connect_timeout=2,
-            socket_timeout=5,
-        )
     except Exception as exc:
-        _pool_error = f"{type(exc).__name__}: {_redact(str(exc), conn_string)}"
-        # WARNING, not debug: this is the line the operator needs and #88 is
-        # about them never seeing it. The redacted reason goes in the message;
-        # the traceback stays at debug, since it can quote the URL in full.
+        # Kept apart from the Redis failure below. A configuration that cannot
+        # be loaded reported as "Redis could not connect" is the same mislabel
+        # #88 is about, one layer up.
+        error = f"configuration could not be loaded — {type(exc).__name__}: {_redact(str(exc), None)}"
         logger.warning(
-            "Redis is configured but its connection pool could not be built — "
-            "cache disabled (%s)",
-            _pool_error,
+            "Redis cannot be set up because the configuration could not be "
+            "loaded — cache disabled (%s)",
+            error,
         )
-        logger.debug("Redis pool creation failed", exc_info=True)
-        return None
+        logger.debug("Config load failed while building the Redis pool", exc_info=True)
+    else:
+        conn_string = config.redis_config.redis_connection_string
+        if conn_string:
+            try:
+                pool = redis.ConnectionPool.from_url(
+                    conn_string,
+                    max_connections=20,
+                    socket_connect_timeout=2,
+                    socket_timeout=5,
+                )
+            except Exception as exc:
+                error = f"{type(exc).__name__}: {_redact(str(exc), conn_string)}"
+                # WARNING, not debug: this is the line the operator needs and
+                # #88 is about them never seeing it. The redacted reason goes
+                # in the message; the traceback stays at debug, since it can
+                # quote the URL in full.
+                logger.warning(
+                    "Redis is configured but its connection pool could not be "
+                    "built — cache disabled (%s)",
+                    error,
+                )
+                logger.debug("Redis pool creation failed", exc_info=True)
+    _pool_conn_string = conn_string
+    _pool_error = error
+    return pool
 
 
 def get_pool_failure() -> Optional[str]:
@@ -101,7 +134,7 @@ def get_redis_client() -> Optional[redis.Redis]:
     try:
         return redis.Redis(connection_pool=_pool)
     except Exception as exc:
-        _pool_error = f"{type(exc).__name__}: {_redact(str(exc), None)}"
+        _pool_error = f"{type(exc).__name__}: {_redact(str(exc), _pool_conn_string)}"
         logger.warning(
             "Redis is configured but a client could not be taken from the pool "
             "— cache disabled (%s)",
@@ -113,6 +146,7 @@ def get_redis_client() -> Optional[redis.Redis]:
 
 def reset_pool() -> None:
     """Reset the connection pool and the recorded failure (used in tests)."""
-    global _pool, _pool_error
+    global _pool, _pool_error, _pool_conn_string
     _pool = None
     _pool_error = None
+    _pool_conn_string = None

@@ -927,7 +927,11 @@ class TestGetRedisConnectionSaysWhichNoneItGot:
         assert exc_info.value.status_code == 500
         assert exc_info.value.detail == "Redis connection string not found"
 
-    def test_a_build_failure_says_it_is_configured_and_not_working(self):
+    def test_a_recorded_reason_sends_the_operator_to_the_log(self):
+        """It used to read "Redis is configured but its connection could not
+        be established". A reason can also be a configuration that would not
+        load, and then that sentence claims something false, so it says what
+        is true of both: there is a reason, and it is in the log."""
         with patch(
             "src.services.security.rate_limiting._get_redis_pool_client",
             return_value=None,
@@ -938,8 +942,9 @@ class TestGetRedisConnectionSaysWhichNoneItGot:
             with pytest.raises(HTTPException) as exc_info:
                 get_redis_connection()
         assert exc_info.value.status_code == 500
-        assert "configured" in exc_info.value.detail
-        assert "could not be" in exc_info.value.detail
+        assert exc_info.value.detail != "Redis connection string not found"
+        assert "server log" in exc_info.value.detail
+        assert "configured" not in exc_info.value.detail
 
     def test_the_cause_itself_stays_out_of_the_response(self):
         """The detail reaches whoever made the request, and a connection

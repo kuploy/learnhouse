@@ -9,15 +9,16 @@ vi.mock('@clack/prompts', () => ({
   isCancel: () => false,
 }))
 
-const { redisPingArgv, explainRedisPing, redactUrlPassword } = await import('../src/commands/health.js')
+const { redisPingArgv, explainRedisPing, redactUrlPassword, connStringPassword } = await import('../src/commands/health.js')
 
 const CONN = 'redis://default:s3cr3t@redis:6379/0'
 
 describe('redisPingArgv — the route the ping takes (#89)', () => {
   it('passes the connection string, so AUTH happens the way the API does', () => {
-    // The whole of #89 is that the old check pinged with no credentials and
-    // went green while the API was being refused. `-u <conn>` is what makes
-    // the ping test the API's access rather than the container's own.
+    // The old check pinged with no credentials. On a Redis with a
+    // `requirepass` that answers NOAUTH whatever the API's own password is,
+    // so the check went red on a correct password and red on a wrong one.
+    // `-u <conn>` is what lets the two be told apart.
     expect(redisPingArgv(CONN)).toEqual(['redis-cli', '-u', CONN, 'ping'])
   })
 
@@ -37,18 +38,49 @@ describe('explainRedisPing — what the operator is told', () => {
 
   it('a PONG with no credentials does NOT claim the API route was tested', () => {
     // Green while proving nothing about the API is the original pain. This row
-    // fails if the two PONG branches are collapsed into one message.
+    // fails if the PONG branches are collapsed into one message.
     const v = explainRedisPing('PONG', undefined)
     expect(v.ok).toBe(true)
     expect(v.message).not.toMatch(/credentials the API uses/)
     expect(v.message).toMatch(/no credentials tested/)
   })
 
+  it('a PONG on the string setup actually writes claims no password was tested', () => {
+    // THE blocker a review of this branch found. `setup` writes
+    // `redis://redis:6379/learnhouse` (templates/env.ts) against a Redis with
+    // no requirepass (templates/docker-compose.ts). With the old
+    // `Boolean(connString)` test, every shipped install was told its
+    // credentials had been checked when none were ever sent.
+    const v = explainRedisPing('PONG', 'redis://redis:6379/learnhouse')
+    expect(v.ok).toBe(true)
+    expect(v.message).not.toMatch(/credentials the API uses/)
+    expect(v.message).toMatch(/no password tested/)
+  })
+
+  it('the EE string is the same case', () => {
+    // templates/ee.ts writes this one. Same shape, different database index,
+    // so a fix keyed to the literal above would miss it.
+    const v = explainRedisPing('PONG', 'redis://redis:6379/0')
+    expect(v.message).not.toMatch(/credentials the API uses/)
+  })
+
+  it('a refusal when no password was sent does not claim one was refused', () => {
+    // Measured: a bare ping and a wrong password BOTH put
+    // `NOAUTH Authentication required.` on stdout. So the text cannot say
+    // which happened -- only whether we sent a password can.
+    const v = explainRedisPing('NOAUTH Authentication required.', 'redis://redis:6379/learnhouse')
+    expect(v.ok).toBe(false)
+    expect(v.message).not.toMatch(/refused the credentials the API uses/)
+    expect(v.message).toMatch(/sent none/)
+  })
+
   it('NOAUTH reads as a refused credential, not as a dead Redis', () => {
     // Measured: redis-cli 8.2.2 against redis:7.2.3-alpine with requirepass
-    // set and no password in the URL answers exactly this, on stdout, exit 0.
-    const v = explainRedisPing('NOAUTH Authentication required.', 'redis://redis:6379/0')
+    // set, exactly this on stdout, exit 0. The string here carries a password,
+    // so this is the refusal of a credential we did send.
+    const v = explainRedisPing('NOAUTH Authentication required.', CONN)
     expect(v.ok).toBe(false)
+    expect(v.message).toMatch(/refused the credentials the API uses/)
     expect(v.message).toMatch(/requirepass/)
   })
 
@@ -104,5 +136,38 @@ describe('the password never reaches the operator’s screen', () => {
     const out = redactUrlPassword('cannot parse redis://default:s3cr3t@redis:6379/0')
     expect(out).not.toContain('s3cr3t')
     expect(out).toContain('***')
+  })
+})
+
+describe('connStringPassword — the one question every claim rests on', () => {
+  it('reads a password out of a URL that has one', () => {
+    expect(connStringPassword(CONN)).toBe('s3cr3t')
+  })
+
+  it('a password holding a slash comes back whole', () => {
+    expect(connStringPassword('redis://default:pa/ss@redis:6379/0')).toBe('pa/ss')
+  })
+
+  it('what setup writes has none', () => {
+    expect(connStringPassword('redis://redis:6379/learnhouse')).toBeUndefined()
+    expect(connStringPassword('redis://redis:6379/0')).toBeUndefined()
+  })
+
+  it('no string at all has none', () => {
+    expect(connStringPassword(undefined)).toBeUndefined()
+  })
+})
+
+describe('redaction leaves the diagnostic readable', () => {
+  // The operator gets one line. Replacing the password wherever it appeared
+  // destroyed that line whenever the password was short or portlike.
+  it('a one-character password does not eat the message', () => {
+    const out = redactUrlPassword('Error 61 connecting to redis:6379', 'redis://default:e@redis:6379/0')
+    expect(out).toBe('Error 61 connecting to redis:6379')
+  })
+
+  it('a password that looks like the port leaves the port alone', () => {
+    const out = redactUrlPassword('Error 61 connecting to redis:6379', 'redis://default:6379@redis:6379/0')
+    expect(out).toContain('redis:6379')
   })
 })

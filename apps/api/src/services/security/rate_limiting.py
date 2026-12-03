@@ -43,8 +43,11 @@ def get_redis_connection():
         raise HTTPException(
             status_code=500,
             detail=(
-                "Redis is configured but its connection could not be "
-                "established — see the server log"
+                # Not "Redis is configured but its connection could not be
+                # established": the reason can also be a configuration that
+                # would not load, and claiming Redis was configured would then
+                # be false.
+                "Redis could not be used — the reason is in the server log"
                 if reason
                 else "Redis connection string not found"
             ),

@@ -121,18 +121,23 @@ different messages now:
 
 - **"Redis connection string not found"** — there is no setting. Add
   `LEARNHOUSE_REDIS_CONNECTION_STRING` to your `.env`.
-- **"Redis is configured but its connection could not be established"** — the
-  setting is there and does not work. The reason is in the app's own log, as a
-  warning, with any password taken out of it.
+- **"Redis could not be used — the reason is in the server log"** — the
+  setting is there and did not work, or the configuration itself would not
+  load. The reason is in the app's own log, as a warning, with any password
+  taken out of it.
 
-**A wrong password shows up in the health check.** The Redis line connects with
-the credentials from `LEARNHOUSE_REDIS_CONNECTION_STRING`, the same ones the
-app uses, so if Redis refuses them you are told so and told to compare that
-password against Redis's own `requirepass`. It used to ping without any
-password at all, which Redis answered happily while refusing the app.
+**If you gave Redis a password, the health check now tells a right one from a
+wrong one.** This matters only if you set `requirepass` yourself. A standard
+install has no Redis password, and the Redis line behaves as it always did: it
+says Redis is answering, and says plainly that no password was tested, because
+there is none in the setting to test with.
 
-If that setting is not in your `.env`, the line says so: the ping then tests
-nothing about the password, because there is none to test with.
+If you did set one, the Redis line connects with the password from
+`LEARNHOUSE_REDIS_CONNECTION_STRING`, the same one the app uses. A matching
+password now comes back green. Before this, the check pinged without any
+password, so Redis answered `NOAUTH Authentication required.` and the line went
+red even when your password was correct — and it went red the same way when it
+was wrong, with no way to tell which you were looking at.
 
 **For the rest, the class in the log line is what tells you, not the health
 check.** A full instance or a read-only replica answers the ping normally, so
