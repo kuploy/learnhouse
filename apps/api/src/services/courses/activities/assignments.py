@@ -724,6 +724,69 @@ def compute_assignment_grade(
     }
 
 
+def _sum_max_grade_values(max_grade_values) -> int:
+    """
+    The assignment's denominator: every task's ``max_grade_value`` added up.
+
+    One definition on purpose. This is the number ``compute_assignment_grade``
+    divides by, and it is also the number that decides whether a grade can say
+    anything at all -- see ``_assignment_graded_out_of``.
+    """
+    return sum(int(value or 0) for value in max_grade_values)
+
+
+async def _assignment_graded_out_of(
+    assignment: Assignment, db_session: AsyncSession
+) -> int:
+    """
+    The denominator read straight from the database, for callers that run
+    before any grading and so have no task rows in hand.
+
+    Zero means there is nothing to grade: no tasks, or every task worth no
+    points. ``compute_assignment_grade`` turns a zero denominator into
+    percentage 0.0, so ``passed`` is False for every submission of such an
+    assignment and a grade can never complete its activity. That is why
+    submitting has to complete it instead.
+    """
+    values = (
+        await db_session.execute(
+            select(AssignmentTask.max_grade_value).where(
+                AssignmentTask.assignment_id == assignment.id
+            )
+        )
+    ).scalars().all()
+    return _sum_max_grade_values(values)
+
+
+async def _revoke_course_certificate(
+    user_id: int, course_id: int, db_session: AsyncSession
+) -> None:
+    """
+    Drop this user's certificate for the course, if one was issued.
+
+    Deliberately does NOT commit: every caller is in the middle of a larger
+    change (rejecting a submission, resetting for a retry, storing a failing
+    grade) and owns its own transaction boundary.
+    """
+    certification = (
+        await db_session.execute(
+            select(Certifications).where(Certifications.course_id == course_id)
+        )
+    ).scalars().first()
+    if not certification:
+        return
+    cert_user = (
+        await db_session.execute(
+            select(CertificateUser).where(
+                CertificateUser.user_id == user_id,
+                CertificateUser.certification_id == certification.id,
+            )
+        )
+    ).scalars().first()
+    if cert_user:
+        await db_session.delete(cert_user)
+
+
 ## > Assignments CRUD
 
 
@@ -2131,6 +2194,18 @@ async def create_assignment_submission(
             detail="Activity not found",
         )
 
+    # Does a grade decide this activity, or does submitting?
+    #
+    # Where the assignment carries grade points, submitting is NOT finishing:
+    # the activity completes only when the grade comes back a pass, and
+    # _apply_grade_and_finalize owns that flip. Where there is nothing to
+    # grade -- no tasks, or every task worth zero -- no grade could ever
+    # complete it, because compute_assignment_grade reads a zero denominator
+    # as 0% and so as a fail. For those, submitting is finishing.
+    completes_on_submission = (
+        await _assignment_graded_out_of(assignment, db_session) <= 0
+    )
+
     # Add TrailStep
     trail = await check_trail_presence(
         org_id=course.org_id,
@@ -2174,7 +2249,7 @@ async def create_assignment_submission(
             course_id=course.id if course.id is not None else 0,
             trail_id=trail.id if trail.id is not None else 0,
             org_id=course.org_id,
-            complete=True,
+            complete=completes_on_submission,
             teacher_verified=False,
             grade="",
             user_id=user.id, # type: ignore
@@ -2187,10 +2262,10 @@ async def create_assignment_submission(
     else:
         # Existing trail step — either from prior progress saves, or because
         # the student just hit "Try again" (the retry endpoint flipped it to
-        # incomplete). Re-flip it to complete now that the assignment is
-        # back in SUBMITTED state. The first-submission branch above sets
-        # complete=True; this keeps the reuse path consistent.
-        trailstep.complete = True
+        # incomplete). Set it the same way the first-submission branch above
+        # does, so the reuse path cannot complete a graded activity that the
+        # student has only just resubmitted and nobody has graded yet.
+        trailstep.complete = completes_on_submission
         trailstep.update_date = str(datetime.now())
         db_session.add(trailstep)
         await db_session.commit()
@@ -2217,6 +2292,7 @@ async def create_assignment_submission(
 
         if all_auto_gradable:
             await _apply_grade_and_finalize(
+                request=request,
                 assignment=assignment,
                 course=course,
                 user_id=int(submitter.id),
@@ -2225,13 +2301,10 @@ async def create_assignment_submission(
                 overall_feedback=None,
                 auto_graded=True,
             )
-            # Ensure trailstep reflects completion (create_assignment_submission
-            # above already created it with complete=True, but if one already
-            # existed from a previous state we make sure it's marked done).
-            trailstep.complete = True
-            trailstep.update_date = str(datetime.now())
-            db_session.add(trailstep)
-            await db_session.commit()
+            # No trailstep write here. _apply_grade_and_finalize has just set
+            # it from the grade it computed; forcing it to complete again
+            # would hand a failed auto-graded assignment the completion the
+            # grade just refused.
 
     # Check if all activities in the course are completed and create certificate if so
     if course and course.id and user and user.id:
@@ -2707,6 +2780,7 @@ async def retry_assignment_submission(
 
 
 async def _apply_grade_and_finalize(
+    request: Request,
     assignment: Assignment,
     course: Course,
     user_id: int,
@@ -2718,8 +2792,8 @@ async def _apply_grade_and_finalize(
     """
     Core grading logic shared by manual and auto-grade flows. Computes the
     final grade from existing per-task submissions, persists it with status
-    GRADED, dispatches the webhook, and returns the enriched grade dict
-    (including per-task breakdown).
+    GRADED, settles whether the activity is finished, dispatches the webhook,
+    and returns the enriched grade dict (including per-task breakdown).
 
     IMPORTANT: This helper does NO permission checks. Callers must enforce
     access control before calling it. It exists so that both the teacher's
@@ -2732,9 +2806,9 @@ async def _apply_grade_and_finalize(
         AssignmentTask.assignment_id == assignment.id
     )
     assignment_tasks = (await db_session.execute(tasks_statement)).scalars().all()
-    max_grade = 0
-    for task in assignment_tasks:
-        max_grade += int(task.max_grade_value or 0)
+    max_grade = _sum_max_grade_values(
+        task.max_grade_value for task in assignment_tasks
+    )
 
     # Load this user's per-task submissions (keyed by task_id so we can build
     # both the sum and the per-task breakdown).
@@ -2804,6 +2878,43 @@ async def _apply_grade_and_finalize(
     await db_session.commit()
     await db_session.refresh(assignment_user_submission)
 
+    # The grade decides whether the activity is finished.
+    #
+    # A pass completes the step, a fail un-completes it, so a retry lands in
+    # the right place whichever way it goes. Only an existing step is touched:
+    # grading always follows a submission, and create_assignment_submission is
+    # what creates the step.
+    #
+    # Where there is nothing to grade the grade says nothing -- a zero
+    # denominator is 0% and so a fail for everyone -- and completion came from
+    # the submission instead, so leave that step alone.
+    if max_grade > 0:
+        trailstep = (
+            await db_session.execute(
+                select(TrailStep).where(
+                    TrailStep.activity_id == assignment.activity_id,
+                    TrailStep.user_id == user_id,
+                )
+            )
+        ).scalars().first()
+        if trailstep is not None:
+            trailstep.complete = bool(computed["passed"])
+            trailstep.update_date = str(datetime.now())
+            db_session.add(trailstep)
+
+        if computed["passed"]:
+            await db_session.commit()
+            await check_course_completion_and_create_certificate(
+                request, user_id, course.id, db_session
+            )
+        else:
+            # A certificate cannot outlive the pass that earned it: this
+            # activity is no longer complete, so the course is not either.
+            # One is only ever there when an earlier attempt passed and a
+            # teacher has since re-graded this one down.
+            await _revoke_course_certificate(user_id, course.id, db_session)
+            await db_session.commit()
+
     await dispatch_webhooks(
         event_name="assignment_graded",
         org_id=course.org_id,
@@ -2872,6 +2983,7 @@ async def grade_assignment_submission(
         )
 
     computed = await _apply_grade_and_finalize(
+        request=request,
         assignment=assignment,
         course=course,
         user_id=user_id,
@@ -2945,9 +3057,9 @@ async def get_grade_assignment_submission(
         AssignmentTask.assignment_id == assignment.id
     )
     assignment_tasks = (await db_session.execute(tasks_statement)).scalars().all()
-    max_grade = 0
-    for task in assignment_tasks:
-        max_grade += int(task.max_grade_value or 0)
+    max_grade = _sum_max_grade_values(
+        task.max_grade_value for task in assignment_tasks
+    )
 
     # Load this user's per-task submissions so the response can include a
     # per-task breakdown. The UI uses this to show "Task N · 85%" badges
