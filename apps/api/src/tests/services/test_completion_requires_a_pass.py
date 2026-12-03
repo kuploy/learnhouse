@@ -50,7 +50,8 @@ from src.db.courses.certifications import CertificateUser, Certifications
 from src.db.trail_steps import TrailStep
 from src.db.trail_runs import TrailRun
 from src.db.trails import Trail
-from src.db.users import APITokenUser
+from src.db.user_organizations import UserOrganization
+from src.db.users import APITokenUser, PublicUser, User
 from src.services.courses.activities.assignments import (
     _apply_grade_and_finalize,
     create_assignment_submission,
@@ -171,6 +172,46 @@ async def _certification(db, course):
     await db.commit()
     await db.refresh(certification)
     return certification
+
+
+async def _classmate(db, org, user_role):
+    """
+    A second learner in the same org and course.
+
+    Every rule this change adds is scoped to one learner, and a fixture with a
+    single learner cannot tell a correct scope from a missing one.
+    """
+    user = User(
+        username="classmate",
+        first_name="Class",
+        last_name="Mate",
+        email="classmate@test.com",
+        password="hashed_password",
+        user_uuid="user_classmate",
+        creation_date=str(datetime.now()),
+        update_date=str(datetime.now()),
+    )
+    db.add(user)
+    await db.commit()
+    await db.refresh(user)
+    db.add(
+        UserOrganization(
+            user_id=user.id,
+            org_id=org.id,
+            role_id=user_role.id,
+            creation_date=str(datetime.now()),
+            update_date=str(datetime.now()),
+        )
+    )
+    await db.commit()
+    return PublicUser(
+        id=user.id,
+        username=user.username,
+        first_name=user.first_name,
+        last_name=user.last_name,
+        email=user.email,
+        user_uuid=user.user_uuid,
+    )
 
 
 async def _trail(db, org, user):
@@ -640,4 +681,112 @@ class TestAFailingRegradePullsTheCertificate:
             db, mock_request, course, assignment, task, regular_user, awarded=10
         )
         assert (await _step(db, activity, regular_user)).complete is False
+        assert await _certificates(db, regular_user) == []
+
+    async def test_only_the_failing_learner_loses_anything(
+        self, db, org, course, chapter, regular_user, user_role, mock_request
+    ):
+        """
+        Two learners pass the same lab, then one is re-graded down.
+
+        The one who failed loses the step and the certificate. The one who did
+        not keeps both. Every rule this change adds is scoped to one learner,
+        and with a single learner in the fixture a missing scope reads exactly
+        like a correct one.
+        """
+        classmate = await _classmate(db, org, user_role)
+        await _certification(db, course)
+        assignment, task, activity = await _add_lab(db, org, course, chapter, index=1)
+
+        for learner in (regular_user, classmate):
+            trail = await _trail(db, org, learner)
+            await _submit(db, mock_request, org, trail, assignment, learner)
+            await _grade(
+                db, mock_request, course, assignment, task, learner, awarded=90
+            )
+            assert (await _step(db, activity, learner)).complete is True
+            assert len(await _certificates(db, learner)) == 1
+
+        await _grade(
+            db, mock_request, course, assignment, task, regular_user, awarded=10
+        )
+
+        assert (await _step(db, activity, regular_user)).complete is False
+        assert await _certificates(db, regular_user) == []
+        assert (await _step(db, activity, classmate)).complete is True
+        assert len(await _certificates(db, classmate)) == 1
+
+    async def test_a_fail_cannot_reach_a_classmates_certificate(
+        self, db, org, course, chapter, regular_user, user_role, mock_request
+    ):
+        """
+        The learner being re-graded holds no certificate at all, and a
+        classmate who finished the course holds the only one there is.
+
+        Nothing may be deleted. This is the case that settles the learner
+        scope on its own: with one certificate in the course and it belonging
+        to someone else, a revocation that forgets whose certificate it is
+        deletes that one, whatever order the rows happen to sit in.
+        """
+        classmate = await _classmate(db, org, user_role)
+        await _certification(db, course)
+        first, first_task, first_activity = await _add_lab(
+            db, org, course, chapter, index=1
+        )
+        second, second_task, _ = await _add_lab(db, org, course, chapter, index=2)
+
+        # The classmate finishes both labs, so the course is complete for them.
+        classmate_trail = await _trail(db, org, classmate)
+        for assignment, task in ((first, first_task), (second, second_task)):
+            await _submit(db, mock_request, org, classmate_trail, assignment, classmate)
+            await _grade(
+                db, mock_request, course, assignment, task, classmate, awarded=90
+            )
+        assert len(await _certificates(db, classmate)) == 1
+
+        # The learner passes only the first lab, so no certificate is owed.
+        trail = await _trail(db, org, regular_user)
+        await _submit(db, mock_request, org, trail, first, regular_user)
+        await _grade(
+            db, mock_request, course, first, first_task, regular_user, awarded=90
+        )
+        assert await _certificates(db, regular_user) == []
+
+        await _grade(
+            db, mock_request, course, first, first_task, regular_user, awarded=10
+        )
+
+        assert (await _step(db, first_activity, regular_user)).complete is False
+        assert await _certificates(db, regular_user) == []
+        assert len(await _certificates(db, classmate)) == 1
+
+    async def test_a_fail_leaves_the_learners_other_activities_alone(
+        self, db, org, course, chapter, regular_user, mock_request
+    ):
+        """
+        Failing one lab un-completes that lab, and nothing else the learner
+        has finished.
+        """
+        await _certification(db, course)
+        trail = await _trail(db, org, regular_user)
+        first, first_task, first_activity = await _add_lab(
+            db, org, course, chapter, index=1
+        )
+        second, second_task, second_activity = await _add_lab(
+            db, org, course, chapter, index=2
+        )
+
+        for assignment, task in ((first, first_task), (second, second_task)):
+            await _submit(db, mock_request, org, trail, assignment, regular_user)
+            await _grade(
+                db, mock_request, course, assignment, task, regular_user, awarded=90
+            )
+        assert len(await _certificates(db, regular_user)) == 1
+
+        await _grade(
+            db, mock_request, course, first, first_task, regular_user, awarded=10
+        )
+
+        assert (await _step(db, first_activity, regular_user)).complete is False
+        assert (await _step(db, second_activity, regular_user)).complete is True
         assert await _certificates(db, regular_user) == []

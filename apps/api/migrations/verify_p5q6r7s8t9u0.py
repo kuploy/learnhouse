@@ -93,6 +93,9 @@ CASES = [
     ("zero_max",       "PERCENTAGE",  0,         0,     "GRADED",  True,            True),
     ("not_graded_yet", "PERCENTAGE",  100,       0,     "SUBMITTED", True,          True),
     ("letter_55",      "ALPHABET",    100,       55,    "GRADED",  False,           False),
+    # Both letter types are judged at 60%, so both need a case: with only one
+    # of them measured, dropping the other from _LETTER_GRADING_TYPES passes.
+    ("gpa_55",         "GPA_SCALE",   100,       55,    "GRADED",  False,           False),
 ]
 
 with Session(engine) as s:
@@ -222,6 +225,16 @@ def mk_lab(s, cid, aid, uid, grade, max_grade=100, grading_type="PERCENTAGE",
     return i
 
 
+def mk_submission(s, assignment_id, uid, grade, status="GRADED"):
+    i = next(_ids)
+    s.add(AssignmentUserSubmission(
+        id=i, submission_status=AssignmentUserSubmissionStatus(status), grade=grade,
+        user_id=uid, assignment_id=assignment_id,
+        assignmentusersubmission_uuid=f"sub_{i}", creation_date=NOW, update_date=NOW))
+    s.commit()
+    return i
+
+
 _runs = {}
 
 
@@ -321,6 +334,36 @@ with Session(engine) as s:
         ("scoping:other course keeps its certificate",
          "SELECT COUNT(*) FROM certificateuser WHERE user_id = :u "
          "AND certification_id = :c", {"u": uid, "c": cert_good}, 1),
+    ]
+
+    # 9. Two learners on one lab: one failed it, one passed. Every rule here is
+    #    scoped to a learner, and one learner per course cannot tell a correct
+    #    scope from a missing one. The failing learner's grade must not reach
+    #    the passing learner's step or certificate.
+    cid = mk_course(s, "two_learners_one_lab")
+    failer = mk_user(s)
+    passer = mk_user(s)
+    aid = mk_activity(s, cid)
+    lab = mk_lab(s, cid, aid, failer, grade=15)
+    mk_submission(s, lab, passer, grade=85)
+    step_failer = mk_step(s, failer, cid, aid)
+    step_passer = mk_step(s, passer, cid, aid)
+    cert_failer = mk_cert(s, cid, failer)
+    cert_passer = next(_ids)
+    s.add(CertificateUser(id=cert_passer, user_id=passer,
+                          certification_id=cert_failer,
+                          user_certification_uuid=f"usercert_{cert_passer}",
+                          created_at=NOW, updated_at=NOW))
+    s.commit()
+    EXTRA += [
+        ("learners:the failing step flips",
+         "SELECT complete FROM trailstep WHERE id = :i", {"i": step_failer}, False),
+        ("learners:the passing step is untouched",
+         "SELECT complete FROM trailstep WHERE id = :i", {"i": step_passer}, True),
+        ("learners:the failing learner loses the certificate",
+         "SELECT COUNT(*) FROM certificateuser WHERE user_id = :u", {"u": failer}, 0),
+        ("learners:the passing learner keeps it",
+         "SELECT COUNT(*) FROM certificateuser WHERE user_id = :u", {"u": passer}, 1),
     ]
 
 print(f"seeded {len(EXTRA)} extra assertions")
