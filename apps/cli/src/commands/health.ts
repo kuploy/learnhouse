@@ -1,9 +1,11 @@
 import * as p from '@clack/prompts'
 import pc from 'picocolors'
 import { findInstallDir, readConfig } from '../services/config-store.js'
+import { readEnvVar } from './update-ee.js'
 import {
   autoDetectDeploymentId,
   dockerExec,
+  dockerExecArgs,
   dockerStats,
   dockerStatsForContainers,
   getDockerDiskUsage,
@@ -13,6 +15,99 @@ import {
 
 function pass(msg: string): string { return `${pc.green('●')} ${msg}` }
 function fail(msg: string): string { return `${pc.red('●')} ${msg}` }
+
+/**
+ * Take any password out of text that is about to be printed.
+ *
+ * `redis-cli` can quote the URI it was given back at you, and that URI carries
+ * the Redis password. The health check prints what the server said, so it
+ * cannot print it raw.
+ */
+export function redactUrlPassword(text: string, connString?: string): string {
+  let out = text
+  if (connString) {
+    // The password we actually hold, taken out by position. This pass is the
+    // only one that can see a password holding a `/`, a space or an `@`: the
+    // URL-shape regex below matches none of those, so it leaves such a
+    // password whole.
+    const at = connString.lastIndexOf('@')
+    const colon = connString.indexOf(':', connString.indexOf('//') + 2)
+    if (at !== -1 && colon !== -1 && colon < at) {
+      const secret = connString.slice(colon + 1, at)
+      if (secret) out = out.split(secret).join('***')
+    }
+  }
+  return out.replace(/(\/\/[^/\s:@]*:)[^/\s@]+(@)/g, '$1***$2')
+}
+
+/**
+ * The `redis-cli` argv that reaches Redis the way the API does (#89).
+ *
+ * The old check ran a bare `redis-cli ping` inside the Redis container, which
+ * authenticates not at all. The API authenticates from the connection string
+ * instead. So Redis would answer the ping and refuse the API, and the
+ * operator's only green light said Redis was fine.
+ *
+ * With no connection string to use we still ping, because a Redis that is not
+ * answering at all is worth saying; `explainRedisPing` is then told that no
+ * credentials were tested, so the line does not claim more than it checked.
+ */
+export function redisPingArgv(connString: string | undefined): string[] {
+  if (!connString) return ['redis-cli', 'ping']
+  return ['redis-cli', '-u', connString, 'ping']
+}
+
+/**
+ * Turn what `redis-cli` said into the line the operator reads.
+ *
+ * `output` is stdout only. redis-cli puts its "using a password on the
+ * command line may not be safe" warning on stderr, so stdout stays a clean
+ * `PONG`, and it exits 0 even when AUTH was refused -- the refusal arrives as
+ * text, never as a status. Measured with redis-cli 8.2.2 against
+ * redis:7.2.3-alpine, the image `REDIS_IMAGE` ships.
+ *
+ * Only one of the two mismatches can happen on that image. A Redis that wants
+ * a password the API does not match answers `NOAUTH` or
+ * `AUTH failed: WRONGPASS`, and that is the one an operator hits. The reverse
+ * -- Redis wanting no password while the API sends one -- is accepted: from
+ * Redis 6 the default user is `nopass` and takes any password, which I
+ * measured on 7.2.3 for both redis-cli and redis-py. Its branch is kept for an
+ * external Redis 5 or older, where the server does answer
+ * `ERR Client sent AUTH, but no password is set`.
+ */
+export function explainRedisPing(
+  output: string,
+  connString?: string,
+): { ok: boolean; message: string } {
+  const text = redactUrlPassword(output.trim(), connString)
+  const authenticated = Boolean(connString)
+  const fix =
+    "compare the password in LEARNHOUSE_REDIS_CONNECTION_STRING against Redis's requirepass"
+  if (text === 'PONG') {
+    return authenticated
+      ? { ok: true, message: "Redis responding, with the credentials the API uses" }
+      : {
+        ok: true,
+        message:
+            'Redis responding — no credentials tested, because '
+            + 'LEARNHOUSE_REDIS_CONNECTION_STRING is not in .env. The API may still '
+            + 'take one from config.yaml, and this ping does not check that one.',
+      }
+  }
+  if (/no password is set/i.test(text)) {
+    return {
+      ok: false,
+      message: `Redis has no password set and the API sends one — ${fix}`,
+    }
+  }
+  if (/NOAUTH|WRONGPASS|AUTH failed|invalid password|without any password/i.test(text)) {
+    return {
+      ok: false,
+      message: `Redis refused the credentials the API uses — ${fix}`,
+    }
+  }
+  return { ok: false, message: `Redis returned: ${text || 'nothing'}` }
+}
 
 export async function healthCommand() {
   const dir = findInstallDir()
@@ -57,16 +152,26 @@ export async function healthCommand() {
     p.log.message(fail('Database container not running'))
   }
 
-  // 3. Redis ping
+  // 3. Redis ping, with the credentials the API uses (#89)
   p.log.step('Redis')
   const redisContainer = `learnhouse-redis-${id}`
   if (isContainerRunning(redisContainer)) {
+    const connString = readEnvVar(dir, 'LEARNHOUSE_REDIS_CONNECTION_STRING')
+    let verdict: { ok: boolean; message: string }
     try {
-      const pong = dockerExec(redisContainer, 'redis-cli ping')
-      p.log.message(pong === 'PONG' ? pass('Redis responding') : fail(`Redis returned: ${pong}`))
-    } catch {
-      p.log.message(fail('Redis not responding'))
+      verdict = explainRedisPing(dockerExecArgs(redisContainer, redisPingArgv(connString)), connString)
+    } catch (err: any) {
+      // Reached when `docker exec` itself fails, not when AUTH is refused:
+      // redis-cli exits 0 and says so in its output. Older builds may differ,
+      // so anything the failure did say is explained the same way rather than
+      // flattened to "not responding", which would send the operator looking
+      // at the wrong thing.
+      const said = `${err?.stdout ?? ''}${err?.stderr ?? ''}`.trim()
+      verdict = said
+        ? explainRedisPing(said, connString)
+        : { ok: false, message: 'Redis not responding' }
     }
+    p.log.message(verdict.ok ? pass(verdict.message) : fail(verdict.message))
   } else {
     p.log.message(fail('Redis container not running'))
   }
