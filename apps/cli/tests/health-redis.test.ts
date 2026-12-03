@@ -37,23 +37,84 @@ vi.mock('../src/services/docker.js', () => ({
   listDeploymentContainers: () => [],
 }))
 
-const { redisPingArgv, explainRedisPing, redactUrlPassword, connStringPassword, healthCommand } = await import('../src/commands/health.js')
+const { redisPingArgv, explainRedisPing, redactUrlPassword, connStringPassword, connStringCredentials, healthCommand } = await import('../src/commands/health.js')
 
 const CONN = 'redis://default:s3cr3t@redis:6379/0'
 
 describe('redisPingArgv — the route the ping takes (#89)', () => {
-  it('passes the connection string, so AUTH happens the way the API does', () => {
-    // The old check pinged with no credentials. On a Redis with a
-    // `requirepass` that answers NOAUTH whatever the API's own password is,
-    // so the check went red on a correct password and red on a wrong one.
-    // `-u <conn>` is what lets the two be told apart.
-    expect(redisPingArgv(CONN)).toEqual(['redis-cli', '-u', CONN, 'ping'])
+  // Every expectation here was measured against `redis:7.2.3-alpine` with
+  // `--requirepass`, the image REDIS_IMAGE ships. redis-cli's URL parser is
+  // narrower than redis-py's, so passing the string through untouched told
+  // operators their password was refused while the API was connected.
+  it('sends the credentials as flags and cuts the userinfo out of the URL', () => {
+    expect(redisPingArgv(CONN)).toEqual([
+      'redis-cli', '--no-auth-warning', '-u', 'redis://redis:6379/0',
+      '--user', 'default', '-a', 's3cr3t', 'ping',
+    ])
+  })
+
+  it('an empty username sends no --user, because redis-py sends none', () => {
+    // `redis://:pw@host` is the form almost everyone writes. redis-cli reads
+    // the empty username as a real username and answers
+    // `NOAUTH Authentication required.` with WRONGPASS on stderr; redis-py
+    // leaves `username` None and sends a plain `AUTH pw`. Measured both.
+    expect(redisPingArgv('redis://:s3cr3t@redis:6379/0')).toEqual([
+      'redis-cli', '--no-auth-warning', '-u', 'redis://redis:6379/0',
+      '-a', 's3cr3t', 'ping',
+    ])
+  })
+
+  it('a password in the query string is sent too', () => {
+    // redis-py reads `?password=`; redis-cli ignores it. Measured: before
+    // this, the line said no password was tested while the API was using one.
+    expect(redisPingArgv('redis://redis:6379/0?password=s3cr3t')).toEqual([
+      'redis-cli', '--no-auth-warning', '-u', 'redis://redis:6379/0?password=s3cr3t',
+      '-a', 's3cr3t', 'ping',
+    ])
+  })
+
+  it('a string with no password goes through untouched', () => {
+    // What `setup` writes. No flags, so nothing claims a password was sent.
+    expect(redisPingArgv('redis://redis:6379/learnhouse')).toEqual([
+      'redis-cli', '-u', 'redis://redis:6379/learnhouse', 'ping',
+    ])
   })
 
   it('still pings when there is no connection string to use', () => {
     // A Redis answering nothing at all is worth saying even then. The line it
     // prints is the one pinned below, which claims nothing about credentials.
     expect(redisPingArgv(undefined)).toEqual(['redis-cli', 'ping'])
+  })
+})
+
+describe('connStringCredentials — the two parsers have to agree', () => {
+  // Measured on redis-py 8.0.0, in the API's own venv.
+  it('an empty username is not `default`', () => {
+    expect(connStringCredentials('redis://:s3cr3t@redis:6379/0'))
+      .toEqual({ password: 's3cr3t' })
+  })
+
+  it('a username is kept', () => {
+    expect(connStringCredentials('redis://alice:s3cr3t@redis:6379/0'))
+      .toEqual({ username: 'alice', password: 's3cr3t' })
+  })
+
+  it('the query form, both names', () => {
+    expect(connStringCredentials('redis://redis:6379/0?username=alice&password=s3cr3t'))
+      .toEqual({ username: 'alice', password: 's3cr3t' })
+  })
+
+  it('the userinfo password wins over the query one, as redis-py does', () => {
+    expect(connStringCredentials('redis://:first@redis:6379/0?password=second'))
+      .toEqual({ password: 'first' })
+  })
+
+  it('`?auth=` is not a password redis-py reads, so none is claimed', () => {
+    expect(connStringCredentials('redis://redis:6379/0?auth=s3cr3t')).toEqual({})
+  })
+
+  it('nor is the name in upper case', () => {
+    expect(connStringCredentials('redis://redis:6379/0?PASSWORD=s3cr3t')).toEqual({})
   })
 })
 
@@ -226,7 +287,10 @@ describe('the health command actually sends the credentials (#89 at its call sit
 
   it('passes the .env connection string to redis-cli', async () => {
     const args = await runWith(`LEARNHOUSE_REDIS_CONNECTION_STRING=${CONN}`)
-    expect(args).toEqual(['redis-cli', '-u', CONN, 'ping'])
+    expect(args).toEqual([
+      'redis-cli', '--no-auth-warning', '-u', 'redis://redis:6379/0',
+      '--user', 'default', '-a', 's3cr3t', 'ping',
+    ])
   })
 
   it('pings the container it was told about, not the host', async () => {
@@ -237,6 +301,16 @@ describe('the health command actually sends the credentials (#89 at its call sit
   it('with no setting in .env it still pings, and without -u', async () => {
     const args = await runWith('SOMETHING_ELSE=1')
     expect(args).toEqual(['redis-cli', 'ping'])
+  })
+})
+
+describe('an upper-case query parameter is redacted too', () => {
+  // redis-py does not read it, so it is not the live password — see
+  // connStringCredentials above, which is case-sensitive on purpose. It is
+  // still a secret in the operator's setting, and redaction is generous.
+  it('both sides agree on this', () => {
+    const out = redactUrlPassword('cannot parse redis://redis:6379/0?PASSWORD=s3cr3t')
+    expect(out).not.toContain('s3cr3t')
   })
 })
 
@@ -252,5 +326,35 @@ describe('a password given as a query parameter is redacted too', () => {
   it('the unix-socket form', () => {
     const out = redactUrlPassword('cannot parse unix:///var/run/redis.sock?password=s3cr3t')
     expect(out).not.toContain('s3cr3t')
+  })
+})
+
+describe('a query-parameter password holding a space', () => {
+  // Measured on redis-py 8.0.0: `?password=my pass` parses to `'my pass'`, so
+  // this is a real password, not a malformed string. The generic last pass
+  // stops at the space and would leave `*** pass`.
+  it('loses its tail too', () => {
+    const conn = 'redis://redis:6379/0?password=my pass'
+    const out = redactUrlPassword(`cannot parse ${conn}`, conn)
+    // The whole string, because the tail is the leak. Without the verbatim
+    // pass this reads `password=*** pass`, which satisfies both
+    // `not.toContain('my pass')` and `toContain('password=***')`.
+    expect(out).toBe('cannot parse redis://redis:6379/0?password=***')
+  })
+
+  it('a `+` is a space to redis-py, and the raw text is what we redact', () => {
+    const conn = 'redis://redis:6379/0?password=a+b c'
+    const out = redactUrlPassword(`cannot parse ${conn}`, conn)
+    expect(out).toBe('cannot parse redis://redis:6379/0?password=***')
+  })
+
+  it('a one-character password leaves the operator their diagnostic', () => {
+    // The pass is anchored on `password=`, not replaced wherever it appears.
+    // Unanchored, this would read `Error 61 conn***cting to r***dis:6379`.
+    const out = redactUrlPassword(
+      'Error 61 connecting to redis:6379',
+      'redis://redis:6379/0?password=e',
+    )
+    expect(out).toBe('Error 61 connecting to redis:6379')
   })
 })

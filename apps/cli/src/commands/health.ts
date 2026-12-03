@@ -26,13 +26,34 @@ function fail(msg: string): string { return `${pc.red('●')} ${msg}` }
  * present says nothing about a password being in it, and every line that
  * claims credentials were tested has to ask this instead.
  */
-export function connStringPassword(connString?: string): string | undefined {
-  if (!connString) return undefined
+export function connStringCredentials(
+  connString?: string,
+): { username?: string; password?: string } {
+  if (!connString) return {}
   const at = connString.lastIndexOf('@')
   const colon = connString.indexOf(':', connString.indexOf('//') + 2)
-  if (at === -1 || colon === -1 || colon >= at) return undefined
-  const secret = connString.slice(colon + 1, at)
-  return secret || undefined
+  if (at !== -1 && colon !== -1 && colon < at) {
+    const user = connString.slice(connString.indexOf('//') + 2, colon)
+    const secret = connString.slice(colon + 1, at)
+    // An empty username is NOT `default`: redis-py leaves `username` None for
+    // `redis://:pw@host` and sends a plain `AUTH pw`, so we must too.
+    if (secret) return { username: user || undefined, password: secret }
+  }
+  // The query form. Measured on redis-py 8.0.0: `?username=` and `?password=`
+  // are read, `?auth=` is not, and neither name is read in upper case. The
+  // userinfo password above wins over `?password=`, which is why this comes
+  // second.
+  const q = (name: string) => {
+    const m = connString!.match(new RegExp(`[?&]${name}=([^&\\s]+)`))
+    return m ? m[1] : undefined
+  }
+  const password = q('password')
+  return password ? { username: q('username'), password } : {}
+}
+
+/** The password only, for the redaction pass that anchors on `:secret@`. */
+export function connStringPassword(connString?: string): string | undefined {
+  return connStringCredentials(connString).password
 }
 
 /**
@@ -60,6 +81,16 @@ export function redactUrlPassword(text: string, connString?: string): string {
     // "Error 61 conn***cting to r***dis:6379", and a password of `6379` would
     // hide the port. What the server said is the operator's diagnostic.
     out = out.split(`:${secret}@`).join(':***@')
+  }
+  if (connString) {
+    // The query form of the password we hold, taken verbatim out of the string
+    // itself, and anchored on `<name>=` for the same reason as above. This pass
+    // exists because a password may hold a space: measured on redis-py 8.0.0,
+    // `?password=my pass` parses to `'my pass'`, and the `[^&\s]+` class in the
+    // last pass stops at the space — it would leave `*** pass`.
+    for (const m of connString.matchAll(/[?&](password|auth)=([^&]+)/gi)) {
+      if (m[2]) out = out.split(`${m[1]}=${m[2]}`).join(`${m[1]}=***`)
+    }
   }
   out = out.replace(/(\/\/[^/\s:@]*:)[^/\s@]+(@)/g, '$1***$2')
   // A third shape: redis takes the password as a query parameter too, and
@@ -92,7 +123,30 @@ export function redactUrlPassword(text: string, connString?: string): string {
  */
 export function redisPingArgv(connString: string | undefined): string[] {
   if (!connString) return ['redis-cli', 'ping']
-  return ['redis-cli', '-u', connString, 'ping']
+  const { username, password } = connStringCredentials(connString)
+  if (!password) return ['redis-cli', '-u', connString, 'ping']
+  // The credentials go as flags, and the URL's own userinfo is cut out.
+  //
+  // Measured against `redis:7.2.3-alpine` with `--requirepass`, the image
+  // REDIS_IMAGE ships: `-u redis://:pw@host` answers
+  // `NOAUTH Authentication required.` with `WRONGPASS` on stderr, because
+  // redis-cli reads the empty username as a real username rather than
+  // defaulting to `default`. `-u redis://default:pw@host` answers PONG.
+  // redis-py accepts both, so the commonest string an operator writes left
+  // the API connected and this check saying the password was refused.
+  // `?password=` is a third form redis-py reads and redis-cli ignores.
+  //
+  // The userinfo has to go: a URL that carries it beats `-a` on the same
+  // command line, measured.
+  //
+  // Not covered: a `unix://` string. redis-cli 7.2.3 answers
+  // `Invalid URI scheme` to `-u unix://...` whatever the credentials are, and
+  // it would need `-s <path>` instead. A unix socket cannot reach a Redis in
+  // another container, so no install `setup` writes can use one.
+  const stripped = connString.replace(/(\/\/)[^/@]*@/, '$1')
+  const argv = ['redis-cli', '--no-auth-warning', '-u', stripped]
+  if (username) argv.push('--user', username)
+  return [...argv, '-a', password, 'ping']
 }
 
 /**
@@ -121,7 +175,7 @@ export function explainRedisPing(
   // Not `Boolean(connString)`: on every install `setup` writes, the string is
   // present and carries no password, so that would have claimed credentials
   // were tested when none were sent.
-  const authenticated = Boolean(connStringPassword(connString))
+  const authenticated = Boolean(connStringCredentials(connString).password)
   const fix =
     "compare the password in LEARNHOUSE_REDIS_CONNECTION_STRING against Redis's requirepass"
   if (text === 'PONG') {

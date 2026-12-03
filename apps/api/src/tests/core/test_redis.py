@@ -382,9 +382,45 @@ class TestTheQueryParameterShapeIsRedactedToo:
         assert "s3cr3t" not in out
         assert "password=***" in out
 
+    def test_an_upper_case_parameter_is_redacted_too(self):
+        """redis-py would not read it, so it is not the live password. It is
+        still a secret sitting in the operator's setting, and this pass exists
+        so one never reaches their screen."""
+        out = redis_module._redact(
+            "cannot parse redis://redis:6379/0?PASSWORD=s3cr3t", None
+        )
+        assert "s3cr3t" not in out
+
     def test_the_rest_of_the_message_survives(self):
         """The whole point of anchoring: the operator keeps the diagnostic."""
         out = redis_module._redact(
             "Error 61 connecting to redis:6379?auth=s3cr3t", None
         )
         assert out == "Error 61 connecting to redis:6379?auth=***"
+
+
+class TestAQueryParameterPasswordHoldingASpace:
+    """redis-py reads a password with a space in it, and the generic pass stops
+    at one. Measured on redis-py 8.0.0: `?password=my pass` parses to
+    `'my pass'`, and `?password=a+b c` to `'a b c'`."""
+
+    def test_it_loses_its_tail_too(self):
+        conn = "redis://redis:6379/0?password=my pass"
+        out = redis_module._redact(f"cannot parse {conn}", conn)
+        # The whole string, because the tail is the leak. Without the verbatim
+        # pass this reads `password=*** pass`, which satisfies both
+        # `"my pass" not in out` and `"password=***" in out`.
+        assert out == "cannot parse redis://redis:6379/0?password=***"
+
+    def test_a_plus_is_a_space_and_the_raw_text_is_what_we_redact(self):
+        conn = "redis://redis:6379/0?password=a+b c"
+        out = redis_module._redact(f"cannot parse {conn}", conn)
+        assert out == "cannot parse redis://redis:6379/0?password=***"
+
+    def test_a_one_character_password_leaves_the_diagnostic_alone(self):
+        # Anchored on `password=`, not replaced wherever it appears. Unanchored,
+        # this would read "Error 61 conn***cting to r***dis:6379".
+        out = redis_module._redact(
+            "Error 61 connecting to redis:6379", "redis://redis:6379/0?password=e"
+        )
+        assert out == "Error 61 connecting to redis:6379"

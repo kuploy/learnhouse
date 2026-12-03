@@ -36,9 +36,16 @@ def _redact(text: str, conn_string: Optional[str]) -> str:
     """Take any password out of `text` before it reaches a log.
 
     A connection error may echo the URL it was given, and that URL carries the
-    Redis password. Two passes, because either can fire alone: the password
-    read out of the connection string we were handed, and anything shaped like
-    `scheme://user:secret@host` that came from somewhere else.
+    Redis password. Four passes, because each can fire alone:
+
+    1. the password read out of the connection string we were handed, replaced
+       verbatim between the `:` and `@` that delimit it;
+    2. the same string's query-parameter password, also verbatim — this one
+       exists because a password may hold a space, which the generic pass
+       below stops at;
+    3. anything shaped like `scheme://user:secret@host` that came from
+       somewhere else;
+    4. anything shaped like `?password=secret` that came from somewhere else.
     """
     out = text
     if conn_string:
@@ -55,11 +62,33 @@ def _redact(text: str, conn_string: Optional[str]) -> str:
                     # password of `6379` would hide the port. This line is the
                     # only diagnostic the operator gets.
                     out = out.replace(f":{secret}@", ":***@")
+        # The query form of the password we hold, taken verbatim out of the
+        # string itself. Measured on redis-py 8.0.0: `?password=my pass`
+        # parses to `'my pass'`, so a password can hold a space, and the
+        # generic pass at the end stops at one — it would leave `*** pass`.
+        # Reading the raw value out of the string we were given is bounded, so
+        # it cannot eat the rest of the message the way a greedy class would.
+        for name, raw in re.findall(r"[?&]((?:password|auth))=([^&]+)", conn_string, flags=re.I):
+            if raw:
+                # Anchored on `<name>=`, like the positional pass above. A
+                # password of `e` replaced bare would turn "Error 61
+                # connecting to redis:6379" into
+                # "Error 61 conn***cting to r***dis:6379".
+                out = out.replace(f"{name}={raw}", f"{name}=***")
     out = re.sub(r"(//[^/\s:@]*:)[^/\s@]+(@)", r"\1***\2", out)
     # A third shape, because redis-py takes the password as a query parameter
     # too: `redis://redis:6379/0?password=s3cr3t` and the unix-socket form
     # both parse, and neither has an `@` for the two passes above to find.
-    return re.sub(r"([?&](?:password|auth)=)[^&\s]+", r"\1***", out)
+    #
+    # `auth=` and the upper-case spellings are in here for safety, not because
+    # redis-py reads them. Measured on redis-py 8.0.0: `?auth=s3cr3t` gives
+    # `password=None`, and so does `?PASSWORD=s3cr3t`. Redacting them anyway
+    # is deliberate — this pass exists so a secret in the operator's setting
+    # never reaches their screen, whether or not redis-py would use it. A
+    # reviewer asked the CLI's regex and this one to agree; they agree here.
+    # Deciding WHICH password to send is the narrow question, and
+    # `connStringCredentials` answers that one case-sensitively.
+    return re.sub(r"([?&](?:password|auth)=)[^&\s]+", r"\1***", out, flags=re.I)
 
 
 def _build_pool() -> Optional[redis.ConnectionPool]:
