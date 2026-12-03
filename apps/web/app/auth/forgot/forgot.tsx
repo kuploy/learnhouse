@@ -53,7 +53,16 @@ function ForgotPasswordClient({ org, instanceIsTheSignIn }: ForgotPasswordClient
             let res = await sendResetLink(values.email, org?.id)
             if (res.status == 200) {
                 track(AnalyticsEvent.PasswordResetLinkRequested, { success: true })
-                // FORK (kuploy-learnhouse#58): most people get no email here.
+                // FORK: nothing on this branch promises an email. The API
+                // answers 200 and sends none in two cases -- a user the
+                // instance's own rules turn down (`may_use_academy_password`,
+                // apps/api/src/services/users/password_reset.py:130) and an
+                // address with no account at all, which its `if not user`
+                // branch answers like a success on purpose, so that nobody
+                // can enumerate users.
+                // The branch only picks which sentence is shown, and it
+                // picks ours when the instance is the sign-in because
+                // `res.data`'s own wording of it is English only.
                 setMessage(
                     instanceIsTheSignIn
                         ? t('auth.reset_use_sign_in_message')
