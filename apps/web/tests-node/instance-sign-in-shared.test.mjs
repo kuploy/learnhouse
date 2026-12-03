@@ -237,11 +237,14 @@ function withKuployEnv(vars, fn) {
   process.env = { ...env }
   for (const k of ['LEARNHOUSE_KUPLOY_CLIENT_ID', 'LEARNHOUSE_KUPLOY_ISSUER', 'LEARNHOUSE_KUPLOY_CLIENT_SECRET', 'LEARNHOUSE_KUPLOY_SITE_NAME']) delete process.env[k]
   Object.assign(process.env, vars)
-  // No row holds the async restore: drop `.finally(done)` and the suite is
-  // still 72/72, because every row after an async one either sets all four
-  // variables or deletes them. It earns its place the day a row reads the
-  // environment without setting it first, so treat it as insurance, not as
-  // something a failing test will tell you about.
+  // NO ROW HOLDS THE RESTORE AT ALL, on either path. Drop `.finally(done)`
+  // and the suite is 72/72; replace the whole return with `return out` and it
+  // is still 72/72. Two reasons, and neither is "the rows are careful": a row
+  // that follows an async one either sets all four variables or deletes them,
+  // and the last row reads no environment whatsoever -- it calls the helper
+  // with literals. So both paths are insurance. They earn their place the day
+  // a row reads the environment without setting it first, and no failing test
+  // will tell you if someone takes them away.
   const done = () => {
     process.env = env
   }
@@ -275,8 +278,9 @@ t('the forgot page hands the helper the instance name, not the org name', () => 
 t('and the other direction, so a page passing nothing at all is not a no', () => {
   // Without this, `isInstanceTheSignIn(undefined)` on the third page is green:
   // the row above deletes the variables, so a null name and no argument give
-  // the same false. A learner who should read the instance sentence would get
-  // the reset form that sends her an email she cannot act on (#58).
+  // the same false. The harm is the page telling a learner the wrong thing:
+  // one whose account lives on the operator's instance would be handed the
+  // reset form instead of being told where to sign in.
   return withKuployEnv(
     {
       LEARNHOUSE_KUPLOY_CLIENT_ID: 'id',
