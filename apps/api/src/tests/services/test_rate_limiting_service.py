@@ -907,3 +907,52 @@ class TestALimiterOutageRefusesInAShapeTheCallerCanRead:
 
         assert exc_info.value.status_code == 503
         assert exc_info.value.headers == {"Retry-After": "60"}
+
+
+class TestGetRedisConnectionSaysWhichNoneItGot:
+    """#88: the 500 said "Redis connection string not found" whether or not a
+    connection string was found. An operator who set a bad one was sent to
+    look for a setting that is already there."""
+
+    def test_a_missing_setting_still_says_the_setting_is_missing(self):
+        with patch(
+            "src.services.security.rate_limiting._get_redis_pool_client",
+            return_value=None,
+        ), patch(
+            "src.services.security.rate_limiting._get_redis_pool_failure",
+            return_value=None,
+        ):
+            with pytest.raises(HTTPException) as exc_info:
+                get_redis_connection()
+        assert exc_info.value.status_code == 500
+        assert exc_info.value.detail == "Redis connection string not found"
+
+    def test_a_build_failure_says_it_is_configured_and_not_working(self):
+        with patch(
+            "src.services.security.rate_limiting._get_redis_pool_client",
+            return_value=None,
+        ), patch(
+            "src.services.security.rate_limiting._get_redis_pool_failure",
+            return_value="ValueError: bad db index",
+        ):
+            with pytest.raises(HTTPException) as exc_info:
+                get_redis_connection()
+        assert exc_info.value.status_code == 500
+        assert "configured" in exc_info.value.detail
+        assert "could not be" in exc_info.value.detail
+
+    def test_the_cause_itself_stays_out_of_the_response(self):
+        """The detail reaches whoever made the request, and a connection
+        error can quote a URL that carries the Redis password. The reason goes
+        to the log; put it in the body and this row fails."""
+        with patch(
+            "src.services.security.rate_limiting._get_redis_pool_client",
+            return_value=None,
+        ), patch(
+            "src.services.security.rate_limiting._get_redis_pool_failure",
+            return_value="ConnectionError: Error 61 connecting to redis://default:s3cr3t@redis:6379",
+        ):
+            with pytest.raises(HTTPException) as exc_info:
+                get_redis_connection()
+        assert "s3cr3t" not in exc_info.value.detail
+        assert "redis://" not in exc_info.value.detail

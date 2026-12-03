@@ -5,12 +5,13 @@ All tests manipulate the module-level _pool via reset_pool() so they are
 fully independent and leave no global state behind.
 """
 
+import logging
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 import src.core.redis as redis_module
-from src.core.redis import get_redis_client, reset_pool
+from src.core.redis import get_pool_failure, get_redis_client, reset_pool
 
 
 @pytest.fixture(autouse=True)
@@ -112,3 +113,138 @@ class TestResetPool:
         redis_module._pool = None
         reset_pool()
         assert redis_module._pool is None
+
+
+class TestPoolFailureIsDistinguishable:
+    """#88: both Nones used to look the same from outside.
+
+    `_build_pool` returns None when nobody configured Redis AND when a
+    connection string is set and cannot be used. An operator with a typo in
+    the URL was told the setting was missing. These rows pin the one thing
+    that tells the two apart, and they pin it in both directions, because a
+    reason that is always set is as useless as one that never is.
+    """
+
+    def test_not_configured_records_no_reason(self):
+        config = MagicMock()
+        config.redis_config.redis_connection_string = ""
+        with patch("src.core.redis.get_learnhouse_config", return_value=config):
+            assert redis_module._build_pool() is None
+        assert get_pool_failure() is None
+
+    def test_build_failure_records_the_exception_class(self):
+        config = MagicMock()
+        config.redis_config.redis_connection_string = "redis://localhost:6379/0"
+        with patch("src.core.redis.get_learnhouse_config", return_value=config), patch(
+            "redis.ConnectionPool.from_url", side_effect=ValueError("bad db index")
+        ):
+            assert redis_module._build_pool() is None
+        reason = get_pool_failure()
+        assert reason is not None
+        assert "ValueError" in reason
+        assert "bad db index" in reason
+
+    def test_a_later_success_clears_an_earlier_reason(self):
+        """Without the reset at the top of `_build_pool`, a Redis that comes
+        back up keeps answering with the failure that is over, and every
+        caller goes on reporting a connection that works as broken."""
+        config = MagicMock()
+        config.redis_config.redis_connection_string = "redis://localhost:6379/0"
+        with patch("src.core.redis.get_learnhouse_config", return_value=config), patch(
+            "redis.ConnectionPool.from_url", side_effect=ValueError("bad db index")
+        ):
+            redis_module._build_pool()
+        assert get_pool_failure() is not None
+        with patch("src.core.redis.get_learnhouse_config", return_value=config), patch(
+            "redis.ConnectionPool.from_url", return_value=MagicMock()
+        ):
+            assert redis_module._build_pool() is not None
+        assert get_pool_failure() is None
+
+    def test_client_construction_failure_records_a_reason_too(self):
+        """The pool built and the client did not. That is still "configured
+        and not working", so it has to read as the second None and not the
+        first -- otherwise this one path still answers "setting missing"."""
+        redis_module._pool = MagicMock()
+        with patch("redis.Redis", side_effect=Exception("pool exhausted")):
+            assert get_redis_client() is None
+        reason = get_pool_failure()
+        assert reason is not None
+        assert "pool exhausted" in reason
+
+    def test_reset_pool_clears_the_reason(self):
+        redis_module._pool_error = "ValueError: stale"
+        reset_pool()
+        assert get_pool_failure() is None
+
+
+class TestTheReasonCarriesNoPassword:
+    """The connection string carries the Redis password, and a connection
+    error routinely quotes the URL it was given. The reason is logged at
+    WARNING now, so a password in it would be written to a log the operator
+    actually keeps. Two passes, pinned separately, because either fires alone.
+    """
+
+    def test_the_password_from_our_own_connection_string_goes(self):
+        conn = "redis://default:s3cr3t@redis:6379/0"
+        config = MagicMock()
+        config.redis_config.redis_connection_string = conn
+        with patch("src.core.redis.get_learnhouse_config", return_value=config), patch(
+            "redis.ConnectionPool.from_url",
+            side_effect=Exception(f"Error 61 connecting to {conn}"),
+        ):
+            redis_module._build_pool()
+        reason = get_pool_failure()
+        assert "s3cr3t" not in reason
+        assert "***" in reason
+
+    def test_a_password_the_url_shape_cannot_match_goes_too(self):
+        """The axis here is the password\'s characters, not where the URL came
+        from. `pa/ss` holds a slash, so the url-shape regex matches nothing at
+        all and the whole password survives it. Only the pass that reads our
+        own connection string can take this one out -- with a password of
+        ordinary characters, the regex covers for it and the row is vacuous.
+        """
+        conn = "redis://default:pa/ss@redis:6379/0"
+        config = MagicMock()
+        config.redis_config.redis_connection_string = conn
+        with patch("src.core.redis.get_learnhouse_config", return_value=config), patch(
+            "redis.ConnectionPool.from_url",
+            side_effect=Exception(f"Error 61 connecting to {conn}"),
+        ):
+            redis_module._build_pool()
+        reason = get_pool_failure()
+        assert "pa/ss" not in reason
+        assert "***" in reason
+
+    def test_a_password_in_a_url_we_never_held_goes_as_well(self):
+        """The config raises before the connection string is read, so there
+        is no string to take the password out of -- only the shape of the URL
+        in the message. Drop the regex and this one leaks."""
+        with patch(
+            "src.core.redis.get_learnhouse_config",
+            side_effect=RuntimeError("cannot parse redis://default:s3cr3t@redis:6379/0"),
+        ):
+            redis_module._build_pool()
+        reason = get_pool_failure()
+        assert "s3cr3t" not in reason
+        assert "***" in reason
+
+
+class TestTheReasonReachesADefaultLogLevel:
+    def test_a_build_failure_logs_at_warning(self, caplog):
+        """#88 is that the cause was logged at debug, which no instance runs
+        at. The row reads the level, not just the text, so moving the line
+        back to `logger.debug` fails it."""
+        config = MagicMock()
+        config.redis_config.redis_connection_string = "redis://localhost:6379/0"
+        with caplog.at_level(logging.WARNING, logger="src.core.redis"):
+            with patch(
+                "src.core.redis.get_learnhouse_config", return_value=config
+            ), patch(
+                "redis.ConnectionPool.from_url", side_effect=ValueError("bad db index")
+            ):
+                redis_module._build_pool()
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert warnings, "the cause has to reach a level the operator runs at"
+        assert any("ValueError" in r.getMessage() for r in warnings)

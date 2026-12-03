@@ -12,6 +12,7 @@ import os
 from typing import NoReturn, Tuple
 from fastapi import HTTPException, Request
 from redis.exceptions import RedisError
+from src.core.redis import get_pool_failure as _get_redis_pool_failure
 from src.core.redis import get_redis_client as _get_redis_pool_client
 
 logger = logging.getLogger(__name__)
@@ -26,12 +27,27 @@ class RateLimitExceeded(Exception):
 
 
 def get_redis_connection():
-    """Get Redis connection from shared pool."""
+    """Get Redis connection from shared pool.
+
+    Two different things make the pool None, and this used to answer the same
+    sentence for both (#88). A missing setting is the operator forgetting to
+    configure Redis; a build failure is a setting that IS there and does not
+    work. The detail stays short on purpose: the cause itself goes to the log
+    at WARNING, because a connection error can quote the URL and that URL
+    carries the Redis password, and this detail reaches whoever made the
+    request.
+    """
     r = _get_redis_pool_client()
     if r is None:
+        reason = _get_redis_pool_failure()
         raise HTTPException(
             status_code=500,
-            detail="Redis connection string not found",
+            detail=(
+                "Redis is configured but its connection could not be "
+                "established — see the server log"
+                if reason
+                else "Redis connection string not found"
+            ),
         )
     return r
 
