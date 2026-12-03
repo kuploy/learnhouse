@@ -252,6 +252,33 @@ export function dockerExec(containerName: string, cmd: string): string {
   }).toString().trim()
 }
 
+/**
+ * Same as `dockerExec`, with the command given as an argv array and run
+ * without a shell.
+ *
+ * `dockerExec` pastes its command into a shell string. That is fine for the
+ * fixed commands it is used for, and wrong for an argument read out of the
+ * operator's `.env` -- a Redis password holding a quote or a `$` would either
+ * break the command or run part of itself. argv goes to `docker` untouched.
+ *
+ * Throws like `execSync` on a non-zero exit; the error carries `stdout` and
+ * `stderr`, which a caller that needs the server's own message can read.
+ */
+export function dockerExecArgs(containerName: string, args: string[]): string {
+  const result = spawnSync('docker', ['exec', containerName, ...args], {
+    stdio: 'pipe',
+    timeout: 10_000,
+  })
+  if (result.error) throw result.error
+  if (result.status !== 0) {
+    const err: any = new Error(`docker exec ${containerName} exited ${result.status}`)
+    err.stdout = result.stdout?.toString() ?? ''
+    err.stderr = result.stderr?.toString() ?? ''
+    throw err
+  }
+  return result.stdout.toString().trim()
+}
+
 export function getContainerLogs(containerName: string, lines: number = 50): string {
   return execSync(`docker logs --tail ${lines} ${containerName}`, {
     stdio: 'pipe',

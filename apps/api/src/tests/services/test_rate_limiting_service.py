@@ -907,3 +907,100 @@ class TestALimiterOutageRefusesInAShapeTheCallerCanRead:
 
         assert exc_info.value.status_code == 503
         assert exc_info.value.headers == {"Retry-After": "60"}
+
+
+class TestGetRedisConnectionSaysWhichNoneItGot:
+    """#88: the 500 said "Redis connection string not found" whether or not a
+    connection string was found. An operator who set a bad one was sent to
+    look for a setting that is already there."""
+
+    def test_a_missing_setting_still_says_the_setting_is_missing(self):
+        with patch(
+            "src.services.security.rate_limiting._get_redis_pool_client",
+            return_value=None,
+        ), patch(
+            "src.services.security.rate_limiting._get_redis_pool_failure",
+            return_value=None,
+        ):
+            with pytest.raises(HTTPException) as exc_info:
+                get_redis_connection()
+        assert exc_info.value.status_code == 500
+        assert exc_info.value.detail == "Redis connection string not found"
+
+    def test_a_recorded_reason_sends_the_operator_to_the_log(self):
+        """It used to read "Redis is configured but its connection could not
+        be established". A reason can also be a configuration that would not
+        load, and then that sentence claims something false, so it says what
+        is true of both: there is a reason, and it is in the log."""
+        with patch(
+            "src.services.security.rate_limiting._get_redis_pool_client",
+            return_value=None,
+        ), patch(
+            "src.services.security.rate_limiting._get_redis_pool_failure",
+            return_value="ValueError: bad db index",
+        ):
+            with pytest.raises(HTTPException) as exc_info:
+                get_redis_connection()
+        assert exc_info.value.status_code == 500
+        assert exc_info.value.detail != "Redis connection string not found"
+        assert "server log" in exc_info.value.detail
+        assert "configured" not in exc_info.value.detail
+
+    def test_the_cause_itself_stays_out_of_the_response(self):
+        """The detail reaches whoever made the request, and a connection
+        error can quote a URL that carries the Redis password. The reason goes
+        to the log; put it in the body and this row fails."""
+        with patch(
+            "src.services.security.rate_limiting._get_redis_pool_client",
+            return_value=None,
+        ), patch(
+            "src.services.security.rate_limiting._get_redis_pool_failure",
+            return_value="ConnectionError: Error 61 connecting to redis://default:s3cr3t@redis:6379",
+        ):
+            with pytest.raises(HTTPException) as exc_info:
+                get_redis_connection()
+        assert "s3cr3t" not in exc_info.value.detail
+        assert "redis://" not in exc_info.value.detail
+
+
+class TestTheWireFromRedisToThe500IsReal:
+    """A review of this branch replaced the `get_pool_failure` import at
+    `rate_limiting.py:15` with a stub returning None and the whole suite
+    stayed green: every row above patches `_get_redis_pool_failure`, so the
+    one wire carrying `_pool_error` to the 500 was never exercised. Cut it and
+    the old sentence comes back everywhere.
+
+    These rows leave the getter real and set the state in `src.core.redis`.
+    """
+
+    def test_a_real_build_failure_reaches_the_500(self):
+        import src.core.redis as redis_module
+        from unittest.mock import MagicMock
+
+        redis_module.reset_pool()
+        config = MagicMock()
+        config.redis_config.redis_connection_string = "redis://localhost:6379/0"
+        with patch(
+            "src.core.redis.get_learnhouse_config", return_value=config
+        ), patch("redis.ConnectionPool.from_url", side_effect=ValueError("bad db index")):
+            with pytest.raises(HTTPException) as exc_info:
+                get_redis_connection()
+        redis_module.reset_pool()
+        assert exc_info.value.status_code == 500
+        assert "server log" in exc_info.value.detail
+        assert exc_info.value.detail != "Redis connection string not found"
+
+    def test_a_real_missing_setting_reaches_the_other_sentence(self):
+        """The other direction through the same wire, or a getter stubbed to
+        always report a failure would pass the row above."""
+        import src.core.redis as redis_module
+        from unittest.mock import MagicMock
+
+        redis_module.reset_pool()
+        config = MagicMock()
+        config.redis_config.redis_connection_string = ""
+        with patch("src.core.redis.get_learnhouse_config", return_value=config):
+            with pytest.raises(HTTPException) as exc_info:
+                get_redis_connection()
+        redis_module.reset_pool()
+        assert exc_info.value.detail == "Redis connection string not found"

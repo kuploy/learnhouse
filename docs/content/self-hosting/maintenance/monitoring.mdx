@@ -114,11 +114,43 @@ assume it will get there on its own**. A restart or a slow moment recovers; a
 wrong password, a full instance or a replica that will not accept writes waits
 for you.
 
-**The class in the log line is what tells you, not the health check.**
-`learnhouse health` only pings Redis, so a full instance or a read-only replica
-answers it normally and the Redis line comes back green while every limit keeps
-refusing. It is the right check for "is Redis up at all" and blind to the rest.
-To confirm the two that wait for you:
+**"Redis connection string not found" now means what it says.** Until
+recently that message came back whether the setting was missing or merely
+broken, which sent people looking for something that was already there. Two
+different messages now:
+
+- **"Redis connection string not found"** — there is no setting. Add
+  `LEARNHOUSE_REDIS_CONNECTION_STRING` to your `.env`.
+- **"Redis could not be used — the reason is in the server log"** — the
+  setting is there and did not work, or the configuration itself would not
+  load. The reason is in the app's own log, as a warning, with any password
+  taken out of it.
+
+**If you gave Redis a password, the health check now tells a right one from a
+wrong one.** This matters only if you set `requirepass` yourself. A standard
+install has no Redis password, and the Redis line behaves as it always did: it
+says Redis is answering, and says plainly that no password was tested, because
+there is none in the setting to test with.
+
+If you did set one on the Redis this install runs itself, the Redis line
+connects with the password from `LEARNHOUSE_REDIS_CONNECTION_STRING`, the same
+one the app uses. A matching password now comes back green. Before this, the
+check pinged without any password, so Redis answered `NOAUTH Authentication
+required.` and the line went red even when your password was correct — and it
+went red the same way when it was wrong, with no way to tell which you were
+looking at.
+
+**If your Redis runs somewhere else, the health check does not reach it at
+all.** It looks for this install's own Redis container, and when there isn't
+one it says "Redis container not running" and stops there. That line is about
+the container, not about your Redis, which may well be fine. Check an external
+Redis with `redis-cli -u "$LEARNHOUSE_REDIS_CONNECTION_STRING" ping` from a
+machine that can reach it.
+
+**For the rest, the class in the log line is what tells you, not the health
+check.** A full instance or a read-only replica answers the ping normally, so
+the Redis line comes back green while every limit keeps refusing. To confirm
+those two:
 
 ```
 redis-cli INFO memory       # used_memory against maxmemory
