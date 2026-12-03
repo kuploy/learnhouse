@@ -51,7 +51,17 @@ _LETTER_GRADING_TYPES = ("ALPHABET", "GPA_SCALE")
 
 
 def _percentage(raw_grade, max_grade: int) -> float:
-    """compute_assignment_grade's arithmetic, including its clamp and rounding."""
+    """compute_assignment_grade's arithmetic, including its clamp and rounding.
+
+    The clamp cannot change the answer here and is kept anyway, so that this
+    stays a copy of the live function rather than a paraphrase of it. The only
+    caller asks ``< threshold``, and both thresholds sit inside 0..100: a grade
+    above the maximum reads as more than 100% either way and passes, a negative
+    grade reads as less than 0% either way and fails. Checked over every
+    (grade, maximum) pair from -500..1000 and 1..400 at both thresholds --
+    519800 pairs where the percentage differs, none where the pass/fail
+    decision does. Do not read its presence as a case the verifier covers.
+    """
     clamped_max = max(int(max_grade or 0), 0)
     clamped_grade = max(min(int(raw_grade or 0), clamped_max), 0)
     if clamped_max <= 0:

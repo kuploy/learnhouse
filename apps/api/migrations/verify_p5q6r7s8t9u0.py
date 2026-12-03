@@ -35,6 +35,7 @@ sys.path.insert(0, API)
 os.chdir(API)
 
 import importlib
+import itertools
 from datetime import datetime
 
 from sqlalchemy import create_engine, text
@@ -152,6 +153,178 @@ with Session(engine) as s:
         s.commit()
 print(f"seeded {len(CASES)} cases")
 
+# ------------------------------------------- cases the uniform five cannot see
+# Every course above has exactly one activity and every learner exactly one
+# certificate, so three things the migration does were never exercised: the
+# re-count that spares a course still complete, the scoping of the DELETE to
+# this course's certifications, and a second certificate held elsewhere.
+_ids = itertools.count(100)
+
+
+def mk_course(s, name):
+    cid = next(_ids)
+    s.add(Course(id=cid, name=name, description="", public=True, published=True,
+                 open_to_contributors=False, org_id=1, course_uuid=f"course_{cid}",
+                 creation_date=NOW, update_date=NOW))
+    s.commit()
+    s.add(Chapter(id=cid, name="ch", description="", org_id=1, course_id=cid,
+                  chapter_uuid=f"chapter_{cid}", creation_date=NOW, update_date=NOW))
+    s.commit()
+    return cid
+
+
+def mk_user(s):
+    uid = next(_ids)
+    s.add(User(id=uid, username=f"u{uid}", first_name="P", last_name="Robe",
+               email=f"u{uid}@example.invalid", password="x", user_uuid=f"user_{uid}",
+               creation_date=NOW, update_date=NOW))
+    s.commit()
+    return uid
+
+
+def mk_activity(s, cid, listed_in_course=True):
+    """listed_in_course=False leaves the activity out of chapteractivity, so the
+    course's own activity list does not count it -- an activity dropped from a
+    chapter while the learner's trail step survives (trailstep has no foreign
+    key to chapteractivity)."""
+    aid = next(_ids)
+    s.add(Activity(id=aid, name="act", activity_type=ActivityTypeEnum.TYPE_ASSIGNMENT,
+                   activity_sub_type=ActivitySubTypeEnum.SUBTYPE_ASSIGNMENT_ANY,
+                   content={}, published=True, org_id=1, course_id=cid,
+                   activity_uuid=f"activity_{aid}", creation_date=NOW, update_date=NOW))
+    s.commit()
+    if listed_in_course:
+        s.add(ChapterActivity(order=1, chapter_id=cid, activity_id=aid, course_id=cid,
+                              org_id=1, creation_date=NOW, update_date=NOW))
+        s.commit()
+    return aid
+
+
+def mk_lab(s, cid, aid, uid, grade, max_grade=100, grading_type="PERCENTAGE",
+           status="GRADED"):
+    i = next(_ids)
+    s.add(Assignment(id=i, title="lab", description="", due_date=NOW, published=True,
+                     grading_type=GradingTypeEnum(grading_type), org_id=1, course_id=cid,
+                     chapter_id=cid, activity_id=aid, assignment_uuid=f"assignment_{i}",
+                     creation_date=NOW, update_date=NOW))
+    s.commit()
+    s.add(AssignmentTask(id=i, title="t", description="", hint="",
+                         assignment_type=AssignmentTaskTypeEnum.CUSTOM, contents={},
+                         max_grade_value=max_grade, assignment_id=i, org_id=1,
+                         course_id=cid, chapter_id=cid, activity_id=aid,
+                         assignment_task_uuid=f"task_{i}", creation_date=NOW,
+                         update_date=NOW))
+    s.add(AssignmentUserSubmission(
+        id=i, submission_status=AssignmentUserSubmissionStatus(status), grade=grade,
+        user_id=uid, assignment_id=i, assignmentusersubmission_uuid=f"sub_{i}",
+        creation_date=NOW, update_date=NOW))
+    s.commit()
+    return i
+
+
+_runs = {}
+
+
+def mk_step(s, uid, cid, aid, complete=True):
+    if (uid, cid) not in _runs:
+        tid = next(_ids)
+        s.add(Trail(id=tid, org_id=1, user_id=uid, trail_uuid=f"trail_{tid}",
+                    creation_date=NOW, update_date=NOW))
+        s.commit()
+        rid = next(_ids)
+        s.add(TrailRun(id=rid, trail_id=tid, course_id=cid, org_id=1, user_id=uid,
+                       creation_date=NOW, update_date=NOW))
+        s.commit()
+        _runs[(uid, cid)] = (tid, rid)
+    tid, rid = _runs[(uid, cid)]
+    sid = next(_ids)
+    s.add(TrailStep(id=sid, complete=complete, teacher_verified=False, grade="",
+                    trailrun_id=rid, trail_id=tid, activity_id=aid, course_id=cid,
+                    org_id=1, user_id=uid, creation_date=NOW, update_date=NOW))
+    s.commit()
+    return sid
+
+
+def mk_cert(s, cid, uid):
+    kid = next(_ids)
+    s.add(Certifications(id=kid, certification_uuid=f"cert_{kid}", course_id=cid,
+                         config={}, creation_date=NOW, update_date=NOW))
+    s.commit()
+    s.add(CertificateUser(id=kid, user_id=uid, certification_id=kid,
+                          user_certification_uuid=f"usercert_{kid}",
+                          created_at=NOW, updated_at=NOW))
+    s.commit()
+    return kid
+
+
+EXTRA = []  # (label, sql, params, want)
+
+with Session(engine) as s:
+    # 6. Two listed activities, one of them the failed lab. After the flip the
+    #    course IS short of complete, so the certificate goes. This is the
+    #    arithmetic a mixed course actually produces: one of two complete is
+    #    not two of two.
+    cid = mk_course(s, "two_activities_one_failed")
+    uid = mk_user(s)
+    a_fail = mk_activity(s, cid)
+    a_read = mk_activity(s, cid)
+    mk_lab(s, cid, a_fail, uid, grade=20)
+    step_fail = mk_step(s, uid, cid, a_fail)
+    step_read = mk_step(s, uid, cid, a_read)
+    mk_cert(s, cid, uid)
+    EXTRA += [
+        ("mixed:failed step flips", "SELECT complete FROM trailstep WHERE id = :i",
+         {"i": step_fail}, False),
+        ("mixed:reading step untouched", "SELECT complete FROM trailstep WHERE id = :i",
+         {"i": step_read}, True),
+        ("mixed:certificate goes",
+         "SELECT COUNT(*) FROM certificateuser WHERE user_id = :u", {"u": uid}, 0),
+    ]
+
+    # 7. The course's own activity list does not count the failed lab, and
+    #    everything it does count is still complete. The re-count has to spare
+    #    this certificate -- that is the guard the PR body promises.
+    cid = mk_course(s, "course_still_complete")
+    uid = mk_user(s)
+    a1 = mk_activity(s, cid)
+    a2 = mk_activity(s, cid)
+    a_orphan = mk_activity(s, cid, listed_in_course=False)
+    mk_lab(s, cid, a_orphan, uid, grade=10)
+    mk_step(s, uid, cid, a1)
+    mk_step(s, uid, cid, a2)
+    step_orphan = mk_step(s, uid, cid, a_orphan)
+    mk_cert(s, cid, uid)
+    EXTRA += [
+        ("spared:orphan step still flips", "SELECT complete FROM trailstep WHERE id = :i",
+         {"i": step_orphan}, False),
+        ("spared:certificate kept",
+         "SELECT COUNT(*) FROM certificateuser WHERE user_id = :u", {"u": uid}, 1),
+    ]
+
+    # 8. One learner, two courses: a failed lab in the first, nothing wrong with
+    #    the second. The DELETE is scoped to the first course's certifications,
+    #    so only that certificate goes.
+    uid = mk_user(s)
+    bad = mk_course(s, "scoping_bad_course")
+    a_bad = mk_activity(s, bad)
+    mk_lab(s, bad, a_bad, uid, grade=5)
+    mk_step(s, uid, bad, a_bad)
+    cert_bad = mk_cert(s, bad, uid)
+    good = mk_course(s, "scoping_good_course")
+    a_good = mk_activity(s, good)
+    mk_step(s, uid, good, a_good)
+    cert_good = mk_cert(s, good, uid)
+    EXTRA += [
+        ("scoping:failed course loses its certificate",
+         "SELECT COUNT(*) FROM certificateuser WHERE user_id = :u "
+         "AND certification_id = :c", {"u": uid, "c": cert_bad}, 0),
+        ("scoping:other course keeps its certificate",
+         "SELECT COUNT(*) FROM certificateuser WHERE user_id = :u "
+         "AND certification_id = :c", {"u": uid, "c": cert_good}, 1),
+    ]
+
+print(f"seeded {len(EXTRA)} extra assertions")
+
 # ------------------------------------------------------- run only the revision
 from alembic import command
 from alembic.config import Config
@@ -176,6 +349,14 @@ with engine.connect() as c:
               f"certificates={got_cert} (want {'1' if want_cert else '0'})")
         if not (ok_c and ok_k):
             failures.append(name)
+
+with engine.connect() as c:
+    for label, sql, params, want in EXTRA:
+        got = c.execute(text(sql), params).scalar()
+        ok = got == want
+        print(f"{'ok  ' if ok else 'FAIL'} {label:<45} got={got} (want {want})")
+        if not ok:
+            failures.append(label)
 
 print("\nALL CASES PASS" if not failures else f"\nFAILURES: {failures}")
 sys.exit(1 if failures else 0)

@@ -48,6 +48,7 @@ from src.db.courses.assignments import (
 )
 from src.db.courses.certifications import CertificateUser, Certifications
 from src.db.trail_steps import TrailStep
+from src.db.trail_runs import TrailRun
 from src.db.trails import Trail
 from src.db.users import APITokenUser
 from src.services.courses.activities.assignments import (
@@ -263,6 +264,17 @@ async def _step(db, activity, learner):
     ).scalars().first()
 
 
+async def _steps(db, activity, learner):
+    return (
+        await db.execute(
+            select(TrailStep).where(
+                TrailStep.activity_id == activity.id,
+                TrailStep.user_id == learner.id,
+            )
+        )
+    ).scalars().all()
+
+
 async def _certificates(db, learner):
     return (
         await db.execute(
@@ -381,6 +393,80 @@ class TestTheStepFollowsTheGrade:
             db, mock_request, course, assignment, task, regular_user, awarded=10
         )
         assert (await _step(db, activity, regular_user)).complete is False
+
+    async def test_a_step_on_a_second_trail_flips_too(
+        self, db, org, course, chapter, regular_user, mock_request
+    ):
+        """
+        One learner can hold several steps for one activity. Trail carries only
+        an index on (user, org), no unique constraint, so a second trail for
+        the same learner is permitted -- and the trail service's racy
+        check-then-insert produces one. Each trail brings its own run, and each
+        run its own step for the same activity.
+
+        A fail has to clear every one of them, because the certificate check
+        counts DISTINCT activity ids with no run filter -- so a single leftover
+        saying complete keeps this activity counted as finished and hands the
+        certificate straight back.
+
+        In production the reach is wider still. TrailRun and TrailStep both
+        declare unique constraints, and the model comments on both say a
+        migration is still needed to apply them; no migration ever did, so
+        duplicates within one trail are reachable there too. This test cannot
+        show that part: the suite builds its schema from the models, so it does
+        have both constraints.
+        """
+        trail = await _trail(db, org, regular_user)
+        assignment, task, activity = await _add_lab(db, org, course, chapter, index=1)
+
+        await _submit(db, mock_request, org, trail, assignment, regular_user)
+        await _grade(
+            db, mock_request, course, assignment, task, regular_user, awarded=90
+        )
+        first = await _step(db, activity, regular_user)
+        assert first.complete is True
+
+        second_trail = await _trail(db, org, regular_user)
+        assert second_trail.id != first.trail_id
+
+        second_run = TrailRun(
+            trail_id=second_trail.id,
+            course_id=course.id,
+            org_id=org.id,
+            user_id=regular_user.id,
+            creation_date=str(datetime.now()),
+            update_date=str(datetime.now()),
+        )
+        db.add(second_run)
+        await db.commit()
+        await db.refresh(second_run)
+        assert second_run.id != first.trailrun_id
+
+        duplicate = TrailStep(
+            complete=True,
+            teacher_verified=False,
+            grade="",
+            trailrun_id=second_run.id,
+            trail_id=first.trail_id,
+            activity_id=activity.id,
+            course_id=course.id,
+            org_id=org.id,
+            user_id=regular_user.id,
+            creation_date=str(datetime.now()),
+            update_date=str(datetime.now()),
+        )
+        db.add(duplicate)
+        await db.commit()
+        assert len(await _steps(db, activity, regular_user)) == 2
+
+        await _grade(
+            db, mock_request, course, assignment, task, regular_user, awarded=10
+        )
+
+        steps = await _steps(db, activity, regular_user)
+        assert len(steps) == 2
+        assert [step.complete for step in steps] == [False, False]
+        assert await _certificates(db, regular_user) == []
 
     async def test_resubmitting_after_a_pass_un_completes_it_again(
         self, db, org, course, chapter, regular_user, mock_request

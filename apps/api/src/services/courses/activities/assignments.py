@@ -764,9 +764,11 @@ async def _revoke_course_certificate(
     """
     Drop this user's certificate for the course, if one was issued.
 
-    Deliberately does NOT commit: every caller is in the middle of a larger
-    change (rejecting a submission, resetting for a retry, storing a failing
-    grade) and owns its own transaction boundary.
+    Deliberately does NOT commit. Its one caller, in
+    ``_apply_grade_and_finalize``, is in the middle of storing a failing grade
+    and owns its own transaction boundary. The sibling revocations in
+    ``retry_assignment_submission`` and ``delete_assignment_submission`` each
+    commit for themselves and are not folded in here (learnhouse#103).
     """
     certification = (
         await db_session.execute(
@@ -2889,15 +2891,25 @@ async def _apply_grade_and_finalize(
     # denominator is 0% and so a fail for everyone -- and completion came from
     # the submission instead, so leave that step alone.
     if max_grade > 0:
-        trailstep = (
+        # Every step for this activity and learner, not the first one found.
+        # One learner can hold several: Trail has no unique constraint, so a
+        # second trail brings a second run and a second step for the same
+        # activity. TrailRun and TrailStep do declare constraints, but the
+        # model comments on both say a migration is still needed to apply
+        # them and none ever did, so duplicates inside one trail are reachable
+        # in production as well. The certificate check counts DISTINCT activity
+        # ids with no run filter, so a single leftover still saying complete
+        # would keep this activity counted and hand back the certificate the
+        # fail just took away.
+        trailsteps = (
             await db_session.execute(
                 select(TrailStep).where(
                     TrailStep.activity_id == assignment.activity_id,
                     TrailStep.user_id == user_id,
                 )
             )
-        ).scalars().first()
-        if trailstep is not None:
+        ).scalars().all()
+        for trailstep in trailsteps:
             trailstep.complete = bool(computed["passed"])
             trailstep.update_date = str(datetime.now())
             db_session.add(trailstep)
