@@ -65,6 +65,13 @@ def _redact(text: str, conn_string: Optional[str]) -> str:
         # not add a pass for a raw `/`; this one already covers it, and it is
         # kept only because `text` is whatever a caller hands us. If any
         # message ever does carry the URL whole, the password still goes.
+        #
+        # One cost of that wider bound, raised in review 6162685342 and
+        # cosmetic: an `@` in the PATH is inside the slice too, so it is
+        # what gets replaced. `_redact("tried redis://:pw@h:6379/db@1 ...",
+        # conn)` reads `tried redis://:***@1 ...`. The password still goes,
+        # which is the whole job, and redis-py gives that string `db=None`
+        # anyway -- so this is left as it is rather than earning a pass.
         _start = conn_string.find("//")
         _rest = "" if _start == -1 else conn_string[_start + 2 :]
         _bound = re.search(r"[?#]", _rest)

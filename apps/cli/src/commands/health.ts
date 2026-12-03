@@ -75,6 +75,30 @@ function decodeOrRaw(s: string): string {
 }
 
 /**
+ * The URL we hand `redis-cli -u`: the host, the port and the db path, with the
+ * userinfo and the whole query cut off. See `redisPingArgv` for the measurements.
+ *
+ * The authority ends at the first `/`, `?` or `#`, which is ordinary URL
+ * parsing -- and deliberately NOT the bound `rawUserinfoPassword` uses. That one
+ * stops at `?` so a raw `/` in a password stays inside the slice it redacts.
+ * Here we want the real host, and a raw `/` in a password is not a usable string
+ * anyway: redis-py 8.0.0 refuses it.
+ */
+function cliUrl(connString: string): string {
+  const start = connString.indexOf('//')
+  if (start === -1) return connString
+  const head = connString.slice(0, start + 2)
+  const rest = connString.slice(start + 2)
+  const query = rest.search(/[?#]/)
+  const beforeQuery = query === -1 ? rest : rest.slice(0, query)
+  const slash = beforeQuery.indexOf('/')
+  const authority = slash === -1 ? beforeQuery : beforeQuery.slice(0, slash)
+  const path = slash === -1 ? '' : beforeQuery.slice(slash)
+  const at = authority.lastIndexOf('@')
+  return head + (at === -1 ? authority : authority.slice(at + 1)) + path
+}
+
+/**
  * The userinfo password exactly as it appears in the string — the raw text a
  * message echoing the URL will contain, which is what redaction has to match.
  *
@@ -90,6 +114,13 @@ function decodeOrRaw(s: string): string {
  * measured, both of them. So do not add a pass for a raw `/`; this one already
  * covers it, and it is kept only because the text we redact is whatever a caller
  * hands us. If any message ever does carry the URL whole, the password still goes.
+ *
+ * One cost of that wider bound, raised in review 6162685342 and cosmetic: an `@`
+ * in the PATH is now inside the slice too, so it is what gets replaced.
+ * `redactUrlPassword('tried redis://:pw@h:6379/db@1 ...')` reads
+ * `tried redis://:***@1 ...`. The password still goes, which is the whole job,
+ * and redis-py gives that string `db=None` anyway -- so this is left as it is
+ * rather than earning a pass of its own.
  */
 function rawUserinfoPassword(connString: string): string | undefined {
   const start = connString.indexOf('//')
@@ -174,7 +205,7 @@ export function redactUrlPassword(text: string, connString?: string): string {
 export function redisPingArgv(connString: string | undefined): string[] {
   if (!connString) return ['redis-cli', 'ping']
   const { username, password } = connStringCredentials(connString)
-  if (!password) return ['redis-cli', '-u', connString, 'ping']
+  if (!password) return ['redis-cli', '-u', cliUrl(connString), 'ping']
   // The credentials go as flags, and the URL's own userinfo is cut out.
   //
   // Measured against `redis:7.2.3-alpine` with `--requirepass`, the image
@@ -193,11 +224,22 @@ export function redisPingArgv(connString: string | undefined): string[] {
   // answers WRONGPASS. Stripping it is right either way -- the flags below are
   // the only credentials we want sent -- and the reason is that narrow.
   //
+  // The QUERY has to go with it, and that is `cliUrl`'s other half. redis-cli's
+  // own URL parser is the unbounded one: it takes the last `@` in the whole
+  // string and reads the tail as the host. Measured on redis-cli 7.2.3 against
+  // a `--requirepass 'p@ss'` server, with the query left in:
+  // `-u redis://localhost:6379/0?password=p@ss -a p@ss` answers
+  // `Could not connect to Redis at ss:6379: Name does not resolve`, and
+  // `?note=a@b` answers the same about a host `b`. Both on an install that is
+  // fine. Cut, the first answers PONG. Nothing is lost: redis-cli reads no
+  // query parameter at all, the credentials travel as flags, and the db number
+  // lives in the path -- `-u redis://localhost:6379/3` still reports `db=3`.
+  //
   // Not covered: a `unix://` string. redis-cli 7.2.3 answers
   // `Invalid URI scheme` to `-u unix://...` whatever the credentials are, and
   // it would need `-s <path>` instead. A unix socket cannot reach a Redis in
   // another container, so no install `setup` writes can use one.
-  const stripped = connString.replace(/(\/\/)[^/@]*@/, '$1')
+  const stripped = cliUrl(connString)
   const argv = ['redis-cli', '--no-auth-warning', '-u', stripped]
   if (username) argv.push('--user', username)
   return [...argv, '-a', password, 'ping']

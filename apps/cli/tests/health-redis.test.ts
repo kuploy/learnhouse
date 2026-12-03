@@ -64,19 +64,77 @@ describe('redisPingArgv — the route the ping takes (#89)', () => {
     ])
   })
 
-  it('a password in the query string is sent too', () => {
+  it('a password in the query string is sent as a flag, and the query is cut', () => {
     // redis-py reads `?password=`; redis-cli ignores it. Measured: before
     // this, the line said no password was tested while the API was using one.
-    expect(redisPingArgv('redis://redis:6379/0?password=s3cr3t')).toEqual([
-      'redis-cli', '--no-auth-warning', '-u', 'redis://redis:6379/0?password=s3cr3t',
+    //
+    // The query has to GO, not just the userinfo. redis-cli's own parser takes
+    // the LAST `@` in the whole string and reads the tail as the host, so a
+    // password holding an `@` left in the query renamed the server. Measured on
+    // redis-cli 7.2.3 against a `--requirepass 'p@ss'` server:
+    // `-u redis://localhost:6379/0?password=p@ss -a p@ss` answers
+    // `Could not connect to Redis at ss:6379: Name does not resolve`, on an
+    // install that is fine. Cut, the same call answers PONG.
+    expect(redisPingArgv('redis://redis:6379/0?password=p@ss')).toEqual([
+      'redis-cli', '--no-auth-warning', '-u', 'redis://redis:6379/0',
+      '-a', 'p@ss', 'ping',
+    ])
+  })
+
+  it('the db number survives the cut, because redis-cli reads it from the path', () => {
+    // Nothing is lost by cutting the query: redis-cli reads no query parameter
+    // at all, and `-u redis://localhost:6379/3` still reports `db=3`. Measured.
+    expect(redisPingArgv('redis://redis:6379/3?password=s3cr3t')).toEqual([
+      'redis-cli', '--no-auth-warning', '-u', 'redis://redis:6379/3',
       '-a', 's3cr3t', 'ping',
     ])
   })
 
-  it('a string with no password goes through untouched', () => {
+  it('the userinfo goes whole, even when the password itself holds an `@`', () => {
+    // redis-py reads this as host `redis`, user None, password `p@ss` -- the
+    // LAST `@` is the delimiter, and `new URL` agrees. So the host we hand
+    // redis-cli is what is after that `@`, not after the first one.
+    expect(redisPingArgv('redis://:p@ss@redis:6379/0')).toEqual([
+      'redis-cli', '--no-auth-warning', '-u', 'redis://redis:6379/0',
+      '-a', 'p@ss', 'ping',
+    ])
+  })
+
+  it('a string with no password still gets its query cut', () => {
+    // The no-password branch has the same parser to answer to. An `@` anywhere
+    // in the query renames the host for redis-cli even when we send no
+    // credentials: `?note=a@b` answers `Could not connect to Redis at b:6379`.
+    // Measured. redis-py gives this string no password at all, so the flags
+    // stay off and nothing here claims a password was tested.
+    expect(redisPingArgv('redis://redis:6379/0?note=a@b')).toEqual([
+      'redis-cli', '-u', 'redis://redis:6379/0', 'ping',
+    ])
+  })
+
+  it('the host is read from the authority, not from the last `@` in the whole string', () => {
+    // An `@` in the PATH must not be mistaken for the userinfo delimiter. The
+    // authority ends at the first `/`, so the host here is `h:6379` and the
+    // path `/db@1` rides along untouched. redis-py reads this string as host
+    // `h`, password `pw`, `db=None`; redis-cli gets a host it can resolve.
+    expect(redisPingArgv('redis://:pw@h:6379/db@1')).toEqual([
+      'redis-cli', '--no-auth-warning', '-u', 'redis://h:6379/db@1',
+      '-a', 'pw', 'ping',
+    ])
+  })
+
+  it('a string with no password and no query goes through untouched', () => {
     // What `setup` writes. No flags, so nothing claims a password was sent.
     expect(redisPingArgv('redis://redis:6379/learnhouse')).toEqual([
       'redis-cli', '-u', 'redis://redis:6379/learnhouse', 'ping',
+    ])
+  })
+
+  it('a unix socket path is left alone', () => {
+    // `unix:///var/run/redis.sock` has an EMPTY authority and the whole path
+    // after it. Cutting at the first `/` of the authority would be right here
+    // by luck, but the rule is the same one: no `@`, so nothing is removed.
+    expect(redisPingArgv('unix:///var/run/redis.sock')).toEqual([
+      'redis-cli', '-u', 'unix:///var/run/redis.sock', 'ping',
     ])
   })
 
@@ -405,7 +463,7 @@ describe('URL-decoding, which lifting the password out of -u made ours', () => {
 
   it('the flags carry the decoded password, not the raw slice', () => {
     expect(redisPingArgv('redis://h:6399/0?password=my pass')).toEqual([
-      'redis-cli', '--no-auth-warning', '-u', 'redis://h:6399/0?password=my pass',
+      'redis-cli', '--no-auth-warning', '-u', 'redis://h:6399/0',
       '-a', 'my pass', 'ping',
     ])
   })
