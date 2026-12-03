@@ -47,9 +47,13 @@ export function redactUrlPassword(text: string, connString?: string): string {
   const secret = connStringPassword(connString)
   if (secret) {
     // The password we actually hold, taken out between the `:` and `@` that
-    // delimit it in a URL. This pass is the only one that can see a password
-    // holding a `/`, a space or an `@`: the URL-shape regex below matches
-    // none of those, so it leaves such a password whole.
+    // delimit it in a URL. It is anchored on those two characters, which is
+    // why it can see a password holding a `/`, a space or an `@` where the
+    // URL-shape regex below cannot. Anchoring is also the limit: the same
+    // password sitting anywhere else in the message comes through whole. A
+    // reviewer measured `AUTH failed for password 'pa/ss'` doing exactly
+    // that. redis-py's auth errors do not echo the password, and shredding
+    // the operator's diagnostic is the worse trade.
     //
     // Anchored, not replaced wherever it appears: a password of `e` would
     // otherwise turn "Error 61 connecting to redis:6379" into
@@ -57,7 +61,10 @@ export function redactUrlPassword(text: string, connString?: string): string {
     // hide the port. What the server said is the operator's diagnostic.
     out = out.split(`:${secret}@`).join(':***@')
   }
-  return out.replace(/(\/\/[^/\s:@]*:)[^/\s@]+(@)/g, '$1***$2')
+  out = out.replace(/(\/\/[^/\s:@]*:)[^/\s@]+(@)/g, '$1***$2')
+  // A third shape: redis takes the password as a query parameter too, and
+  // `redis://redis:6379/0?password=s3cr3t` has no `@` for either pass above.
+  return out.replace(/([?&](?:password|auth)=)[^&\s]+/gi, '$1***')
 }
 
 /**

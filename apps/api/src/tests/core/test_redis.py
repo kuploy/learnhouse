@@ -357,3 +357,34 @@ class TestTheReasonIsNeverBlankMidRebuild:
         ), patch("redis.ConnectionPool.from_url", return_value=MagicMock()):
             redis_module._build_pool()
         assert seen[0] is not None, "the reason was cleared before the rebuild finished"
+
+
+class TestTheQueryParameterShapeIsRedactedToo:
+    """redis-py takes the password as a query parameter as well, and neither
+    of the other two passes can see one: there is no `@` to anchor on, and in
+    the unix-socket form there is no `//host:` either.
+
+    Dropping the query pass leaves the two URL passes green, so each shape
+    needs its own row.
+    """
+
+    def test_a_tcp_url_with_the_password_as_a_parameter(self):
+        out = redis_module._redact(
+            "cannot parse redis://redis:6379/0?password=s3cr3t", None
+        )
+        assert "s3cr3t" not in out
+        assert "password=***" in out
+
+    def test_a_unix_socket_url_with_the_password_as_a_parameter(self):
+        out = redis_module._redact(
+            "cannot parse unix:///var/run/redis.sock?password=s3cr3t", None
+        )
+        assert "s3cr3t" not in out
+        assert "password=***" in out
+
+    def test_the_rest_of_the_message_survives(self):
+        """The whole point of anchoring: the operator keeps the diagnostic."""
+        out = redis_module._redact(
+            "Error 61 connecting to redis:6379?auth=s3cr3t", None
+        )
+        assert out == "Error 61 connecting to redis:6379?auth=***"

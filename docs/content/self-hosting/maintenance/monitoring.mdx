@@ -132,12 +132,20 @@ install has no Redis password, and the Redis line behaves as it always did: it
 says Redis is answering, and says plainly that no password was tested, because
 there is none in the setting to test with.
 
-If you did set one, the Redis line connects with the password from
-`LEARNHOUSE_REDIS_CONNECTION_STRING`, the same one the app uses. A matching
-password now comes back green. Before this, the check pinged without any
-password, so Redis answered `NOAUTH Authentication required.` and the line went
-red even when your password was correct — and it went red the same way when it
-was wrong, with no way to tell which you were looking at.
+If you did set one on the Redis this install runs itself, the Redis line
+connects with the password from `LEARNHOUSE_REDIS_CONNECTION_STRING`, the same
+one the app uses. A matching password now comes back green. Before this, the
+check pinged without any password, so Redis answered `NOAUTH Authentication
+required.` and the line went red even when your password was correct — and it
+went red the same way when it was wrong, with no way to tell which you were
+looking at.
+
+**If your Redis runs somewhere else, the health check does not reach it at
+all.** It looks for this install's own Redis container, and when there isn't
+one it says "Redis container not running" and stops there. That line is about
+the container, not about your Redis, which may well be fine. Check an external
+Redis with `redis-cli -u "$LEARNHOUSE_REDIS_CONNECTION_STRING" ping` from a
+machine that can reach it.
 
 **For the rest, the class in the log line is what tells you, not the health
 check.** A full instance or a read-only replica answers the ping normally, so

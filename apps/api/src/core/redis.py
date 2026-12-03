@@ -55,7 +55,11 @@ def _redact(text: str, conn_string: Optional[str]) -> str:
                     # password of `6379` would hide the port. This line is the
                     # only diagnostic the operator gets.
                     out = out.replace(f":{secret}@", ":***@")
-    return re.sub(r"(//[^/\s:@]*:)[^/\s@]+(@)", r"\1***\2", out)
+    out = re.sub(r"(//[^/\s:@]*:)[^/\s@]+(@)", r"\1***\2", out)
+    # A third shape, because redis-py takes the password as a query parameter
+    # too: `redis://redis:6379/0?password=s3cr3t` and the unix-socket form
+    # both parse, and neither has an `@` for the two passes above to find.
+    return re.sub(r"([?&](?:password|auth)=)[^&\s]+", r"\1***", out)
 
 
 def _build_pool() -> Optional[redis.ConnectionPool]:

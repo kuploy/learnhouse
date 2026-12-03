@@ -319,3 +319,46 @@ class TestFeaturesUtils:
                 )
                 # In EE mode, all features are enabled and unlimited
                 assert result is True
+
+
+class TestTheWireFromRedisToThe500IsRealHereToo:
+    """`usage.py` is the second site that read `None` from the shared pool as
+    "nobody configured Redis". Every row above patches `_get_redis_client`
+    itself, so none of them touches the sentence inside it, and stubbing the
+    `get_pool_failure` import at `usage.py:9` would pass them all.
+
+    These two rows drive the real pool through `src.core.redis` and leave
+    both imports alone.
+    """
+
+    def test_a_real_build_failure_reaches_the_500(self):
+        import src.core.redis as redis_module
+        from src.security.features_utils.usage import _get_redis_client
+
+        redis_module.reset_pool()
+        config = MagicMock()
+        config.redis_config.redis_connection_string = "redis://localhost:6379/0"
+        with patch(
+            "src.core.redis.get_learnhouse_config", return_value=config
+        ), patch("redis.ConnectionPool.from_url", side_effect=ValueError("bad db index")):
+            with pytest.raises(HTTPException) as exc_info:
+                _get_redis_client()
+        redis_module.reset_pool()
+        assert exc_info.value.status_code == 500
+        assert "server log" in exc_info.value.detail
+        assert exc_info.value.detail != "Redis connection string not found"
+
+    def test_a_real_missing_setting_reaches_the_other_sentence(self):
+        """The other direction, so a getter stubbed to always report a failure
+        cannot pass both rows."""
+        import src.core.redis as redis_module
+        from src.security.features_utils.usage import _get_redis_client
+
+        redis_module.reset_pool()
+        config = MagicMock()
+        config.redis_config.redis_connection_string = ""
+        with patch("src.core.redis.get_learnhouse_config", return_value=config):
+            with pytest.raises(HTTPException) as exc_info:
+                _get_redis_client()
+        redis_module.reset_pool()
+        assert exc_info.value.detail == "Redis connection string not found"

@@ -6,6 +6,7 @@ from src.db.courses.courses import Course
 from src.db.roles import Role, RoleTypeEnum
 from sqlalchemy import or_
 from src.core.deployment_mode import get_deployment_mode
+from src.core.redis import get_pool_failure as _get_redis_pool_failure
 from src.core.redis import get_redis_client as _get_redis_pool_client
 from typing import Literal, Optional, TypeAlias
 from fastapi import HTTPException
@@ -50,9 +51,17 @@ def _get_redis_client():
     """Get a Redis client from the shared pool. Raises HTTP 500 if unavailable."""
     r = _get_redis_pool_client()
     if r is None:
+        reason = _get_redis_pool_failure()
         raise HTTPException(
             status_code=500,
-            detail="Redis connection string not found",
+            detail=(
+                # The second site with #88's bug. `None` from the shared pool
+                # means "nobody configured Redis" OR "it is configured and
+                # could not be used", and this said the first either way.
+                "Redis could not be used — the reason is in the server log"
+                if reason
+                else "Redis connection string not found"
+            ),
         )
     return r
 
