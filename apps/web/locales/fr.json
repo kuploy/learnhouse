@@ -332,7 +332,10 @@
     },
     "sso_error": "L'authentification SSO a échoué. Veuillez réessayer.",
     "error_generic": "Une erreur est survenue. Veuillez réessayer.",
-    "sign_in": "Se connecter"
+    "sign_in": "Se connecter",
+    "service_unavailable": "Service temporairement indisponible",
+    "password_sign_in_disabled": "Connectez-vous avec le bouton de connexion de ce site : l’e-mail et le mot de passe sont désactivés ici.",
+    "verified_use_site_sign_in": "Votre e-mail est vérifié. Connectez-vous avec le bouton de connexion de ce site : l'e-mail et le mot de passe sont désactivés ici."
   },
   "validation": {
     "required": "Requis",

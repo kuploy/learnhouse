@@ -741,8 +741,16 @@ class TestResetWhenInstanceIsTheSignIn:
 
     @pytest.fixture(autouse=True)
     def instance_sign_in(self):
+        # BOTH names, and they are not the same call. This module still asks
+        # directly for the answer's wording; the rule itself now lives in
+        # `services/auth/kuploy.py` and asks from there (#58). Patching only
+        # the local one leaves the rule reading the real environment, where
+        # the instance is not the sign-in and nothing is refused.
         with patch(
             "src.services.users.password_reset.instance_is_the_sign_in",
+            return_value=True,
+        ), patch(
+            "src.services.auth.kuploy.instance_is_the_sign_in",
             return_value=True,
         ):
             yield

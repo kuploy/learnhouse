@@ -13,7 +13,10 @@ from src.db.organizations import Organization, OrganizationRead
 from src.services.email.brand import get_email_brand
 from src.services.orgs.orgs import get_org_default_language
 from src.security.security import security_hash_password
-from src.services.auth.kuploy import instance_is_the_sign_in
+from src.services.auth.kuploy import (
+    instance_is_the_sign_in,
+    may_use_academy_password,
+)
 from config.config import get_learnhouse_config
 from src.services.users.emails import (
     send_password_reset_email,
@@ -74,14 +77,11 @@ SIGN_IN_RESET_ANSWER = (
 )
 
 
-def _may_reset(user: User | None) -> bool:
-    """
-    FORK (kuploy-learnhouse#58): when a Kuploy instance is the sign-in, only the
-    install's `admin` account resets a password.
-    """
-    if not instance_is_the_sign_in():
-        return True
-    return bool(user and user.username == "admin" and user.is_superadmin)
+# FORK (kuploy-learnhouse#58): the rule itself is `may_use_academy_password`
+# in `services/auth/kuploy.py`, shared with password sign-in. Until that issue
+# it lived here and refused everyone but `admin` whenever a Kuploy instance was
+# the sign-in; now the org's own `allow_academy_passwords` switch can say yes,
+# and `admin` keeps its exemption inside that function.
 
 
 async def send_reset_password_code(
@@ -127,7 +127,7 @@ async def send_reset_password_code(
     # Get user - SECURITY: Don't reveal if user exists or not
     statement = select(User).where(User.email == email)
     user = (await db_session.execute(statement)).scalars().first()
-    if not _may_reset(user):
+    if not await may_use_academy_password(user, db_session):
         return SIGN_IN_RESET_ANSWER
 
     # SECURITY FIX: Always return success message to prevent user enumeration
@@ -253,7 +253,7 @@ async def change_password_with_reset_code(
     statement = select(User).where(User.email == email)
     user = (await db_session.execute(statement)).scalars().first()
 
-    if not _may_reset(user):
+    if not await may_use_academy_password(user, db_session):
         raise HTTPException(
             status_code=400,
             detail="Invalid or expired reset code",
@@ -349,7 +349,7 @@ async def send_reset_password_code_platform(
     """
     statement = select(User).where(User.email == email)
     user = (await db_session.execute(statement)).scalars().first()
-    if not _may_reset(user):
+    if not await may_use_academy_password(user, db_session):
         return SIGN_IN_RESET_ANSWER
 
     if not user:
@@ -432,7 +432,7 @@ async def change_password_with_reset_code_platform(
     statement = select(User).where(User.email == email)
     user = (await db_session.execute(statement)).scalars().first()
 
-    if not _may_reset(user):
+    if not await may_use_academy_password(user, db_session):
         raise HTTPException(
             status_code=400,
             detail="Invalid or expired reset code",

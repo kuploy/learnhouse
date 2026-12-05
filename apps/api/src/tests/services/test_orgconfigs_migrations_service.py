@@ -13,7 +13,12 @@ def test_v2_migrate_config_transforms_v1_payload():
             "features": {
                 "ai": {"enabled": True, "copilot_enabled": False},
                 "boards": {"enabled": False},
-                "members": {"signup_mode": "invite"},
+                "members": {
+                    "signup_mode": "invite",
+                    # FORK (kuploy-learnhouse#58): a tenant who turned Academy
+                    # passwords back on must not lose them to a migration.
+                    "allow_academy_passwords": True,
+                },
             },
             "general": {
                 "enabled": False,
@@ -36,6 +41,7 @@ def test_v2_migrate_config_transforms_v1_payload():
     }
     assert migrated["admin_toggles"]["boards"]["disabled"] is False
     assert migrated["admin_toggles"]["members"]["signup_mode"] == "invite"
+    assert migrated["admin_toggles"]["members"]["allow_academy_passwords"] is True
     assert migrated["customization"]["general"] == {
         "color": "",
         "footer_text": "Footer",

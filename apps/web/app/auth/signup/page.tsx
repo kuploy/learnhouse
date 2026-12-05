@@ -2,7 +2,10 @@ import { Metadata } from 'next'
 import { getOrganizationContextInfo } from '@services/organizations/orgs'
 import { getOrgSlug } from '@services/org/orgResolution'
 import SignUpClient from './signup'
-import { resolveKuploySignIn } from '@services/auth/kuploy'
+import {
+  orgAllowsAcademyPasswords,
+  resolveKuploySignIn,
+} from '@services/auth/kuploy'
 import { Suspense } from 'react'
 import PageLoading from '@components/Objects/Loaders/PageLoading'
 import OrgNotFound from '@components/Objects/StyledElements/Error/OrgNotFound'
@@ -45,12 +48,21 @@ const SignUp = async () => {
     return <OrgNotFound />
   }
 
+  // FORK (kuploy-learnhouse#84): resolved here, in the server component that
+  // already has the org in hand, and handed down as props. Two reasons it is
+  // not fetched from the client, both of them this issue's Pain: a fetch
+  // starts with no answer, and a form that renders the password fields while
+  // it waits is exactly the field a learner should never have been offered.
+  // `services/auth/kuploy.ts` says why the login card does the same.
+  const { configured, siteName } = resolveKuploySignIn()
+
   return (
     <>
       <Suspense fallback={<PageLoading />}>
         <SignUpClient
           org={org}
-          instanceIsTheSignIn={resolveKuploySignIn().configured}
+          passwordsAllowed={orgAllowsAcademyPasswords(org, configured)}
+          kuployName={siteName}
         />
       </Suspense>
     </>

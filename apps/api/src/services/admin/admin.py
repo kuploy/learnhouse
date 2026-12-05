@@ -44,6 +44,7 @@ from src.services.analytics import events as analytics_events
 from src.services.webhooks.dispatch import dispatch_webhooks
 from src.services.orgs.invites import forget_invitations
 from src.security.auth import create_access_token, create_refresh_token
+from src.services.auth.kuploy import AMR_MAGIC_LINK
 from src.security.features_utils.plan_check import get_org_plan
 from src.security.features_utils.plans import plan_meets_requirement
 from src.security.features_utils.usage import (
@@ -1349,8 +1350,16 @@ async def consume_magic_link_token(
 
     # Explicitly mark session tokens so get_current_user can reject purpose-bearing
     # tokens that should only be valid at the consume endpoint.
-    access_token = create_access_token(data={"sub": email, "purpose": "session"})
-    refresh_token = create_refresh_token(data={"sub": email, "purpose": "session"})
+    # FORK (kuploy-learnhouse#58): a magic link is not a password. Marked so
+    # `/auth/refresh` keeps renewing it when the org has Academy passwords off
+    # -- an operator issuing a link one account at a time is the deliberate way
+    # IN when the password door is shut, not a way around it.
+    access_token = create_access_token(
+        data={"sub": email, "purpose": "session", "amr": AMR_MAGIC_LINK}
+    )
+    refresh_token = create_refresh_token(
+        data={"sub": email, "purpose": "session", "amr": AMR_MAGIC_LINK}
+    )
 
     return user, access_token, refresh_token, redirect_to
 

@@ -16,6 +16,9 @@ class CourseOrgConfig(BaseModel):
 class MemberOrgConfig(BaseModel):
     enabled: bool = True
     signup_mode: Literal["open", "inviteOnly"] = "open"
+    #: FORK (kuploy-learnhouse#58): see `MembersAdminToggle` for what this
+    #: decides. Carried across the v1 -> v2 migration like `signup_mode`.
+    allow_academy_passwords: bool = False
     admin_limit: int = 1
     limit: int = 10
 
@@ -119,6 +122,12 @@ class AIAdminToggle(BaseModel):
 class MembersAdminToggle(BaseModel):
     disabled: bool = False
     signup_mode: Literal["open", "inviteOnly"] = "open"
+    #: FORK (kuploy-learnhouse#58): whether an email-and-password sign-in or a
+    #: password reset is accepted for this organization's members while a
+    #: Kuploy instance is the sign-in. False, the default, means the instance
+    #: is the only door. It decides nothing on an Academy that has no instance
+    #: sign-in wired up, where passwords are all there is.
+    allow_academy_passwords: bool = False
 
 
 class FeatureAdminToggle(BaseModel):

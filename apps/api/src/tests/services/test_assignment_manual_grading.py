@@ -112,7 +112,7 @@ async def _setup(db, org, course, chapter, activity, regular_user, *, student_an
 
 class TestManualGradeOverridePreserved:
     async def test_manual_grade_is_not_overwritten_by_reverification(
-        self, db, org, course, chapter, activity, regular_user
+        self, db, org, course, chapter, activity, regular_user, mock_request
     ):
         # Student answered WRONG ("5"), but the teacher manually graded the task
         # to 100 and flagged it ``manually_graded``. The per-task flag must keep
@@ -123,6 +123,7 @@ class TestManualGradeOverridePreserved:
         )
         with patch(_PATCH_DISPATCH, new_callable=AsyncMock):
             computed = await _apply_grade_and_finalize(
+                request=mock_request,
                 assignment=assignment,
                 course=course,
                 user_id=regular_user.id,
@@ -140,7 +141,7 @@ class TestManualGradeOverridePreserved:
 
 class TestAutoGradeStillReverifies:
     async def test_auto_grade_overwrites_tampered_grade(
-        self, db, org, course, chapter, activity, regular_user
+        self, db, org, course, chapter, activity, regular_user, mock_request
     ):
         # Same WRONG answer ("5") with a tampered stored grade of 100. On the
         # auto-grade path the server must re-verify and award 0.
@@ -150,6 +151,7 @@ class TestAutoGradeStillReverifies:
         )
         with patch(_PATCH_DISPATCH, new_callable=AsyncMock):
             computed = await _apply_grade_and_finalize(
+                request=mock_request,
                 assignment=assignment,
                 course=course,
                 user_id=regular_user.id,
@@ -161,7 +163,7 @@ class TestAutoGradeStillReverifies:
         assert computed["percentage"] == 0.0
 
     async def test_auto_grade_awards_correct_answer(
-        self, db, org, course, chapter, activity, regular_user
+        self, db, org, course, chapter, activity, regular_user, mock_request
     ):
         # Correct answer ("4") with stored grade 0 (client saves 0): auto-grade
         # re-verification must compute the real 100.
@@ -171,6 +173,7 @@ class TestAutoGradeStillReverifies:
         )
         with patch(_PATCH_DISPATCH, new_callable=AsyncMock):
             computed = await _apply_grade_and_finalize(
+                request=mock_request,
                 assignment=assignment,
                 course=course,
                 user_id=regular_user.id,
@@ -286,7 +289,7 @@ async def _setup_quiz(db, org, course, chapter, activity, regular_user, *, store
 
 class TestQuizManualOverride:
     async def test_manual_quiz_override_survives(
-        self, db, org, course, chapter, activity, regular_user
+        self, db, org, course, chapter, activity, regular_user, mock_request
     ):
         # Issue #891: teacher sets the quiz to 100 and flags it manually_graded.
         # The aggregate pass must keep 100, NOT revert to the auto-graded 67.
@@ -296,6 +299,7 @@ class TestQuizManualOverride:
         )
         with patch(_PATCH_DISPATCH, new_callable=AsyncMock):
             computed = await _apply_grade_and_finalize(
+                request=mock_request,
                 assignment=assignment,
                 course=course,
                 user_id=regular_user.id,
@@ -307,7 +311,7 @@ class TestQuizManualOverride:
         assert computed["percentage"] == 100.0
 
     async def test_non_manual_quiz_is_reverified_to_auto_score(
-        self, db, org, course, chapter, activity, regular_user
+        self, db, org, course, chapter, activity, regular_user, mock_request
     ):
         # Same quiz, but NOT flagged manual: a stale/tampered stored 100 must be
         # re-verified back down to the real auto-graded 67 (anti-tampering).
@@ -317,6 +321,7 @@ class TestQuizManualOverride:
         )
         with patch(_PATCH_DISPATCH, new_callable=AsyncMock):
             computed = await _apply_grade_and_finalize(
+                request=mock_request,
                 assignment=assignment,
                 course=course,
                 user_id=regular_user.id,

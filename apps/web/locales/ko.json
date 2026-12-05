@@ -334,7 +334,10 @@
     "sso_error": "SSO 인증에 실패했습니다. 다시 시도해 주세요.",
     "try_again_in": "{{minutes}}분 후에 다시 시도해 주세요",
     "error_generic": "문제가 발생했습니다. 다시 시도해 주세요.",
-    "sign_in": "로그인"
+    "sign_in": "로그인",
+    "service_unavailable": "서비스를 일시적으로 사용할 수 없습니다",
+    "password_sign_in_disabled": "이 사이트의 로그인 버튼으로 로그인하세요 — 여기서는 이메일과 비밀번호를 사용하지 않습니다.",
+    "verified_use_site_sign_in": "이메일이 확인되었습니다. 이 사이트의 로그인 버튼으로 로그인하세요 — 여기서는 이메일과 비밀번호를 사용하지 않습니다."
   },
   "verify_email": {
     "title": "이메일 인증",

@@ -7,7 +7,7 @@ import FormLayout, {
 import * as Form from '@radix-ui/react-form'
 import { useFormik } from 'formik'
 import React, { useState, useEffect } from 'react'
-import { AlertTriangle, Lock, Mail, Shield, X, Clock } from 'lucide-react'
+import { Lock, Shield } from 'lucide-react'
 import { checkSSOEnabled, redirectToSSOLogin } from '@services/auth/sso'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
@@ -18,6 +18,9 @@ import { useTranslation } from 'react-i18next'
 import { resendVerificationEmail } from '@services/auth/auth'
 import AuthLayout from '@components/Auth/AuthLayout'
 import { useLHAnalytics, AnalyticsEvent } from '@services/analytics'
+import SignInRefusalBar from '@components/Auth/SignInRefusalBar'
+import { parseSignInError, type AuthError } from '@services/auth/authErrors'
+import { isInstanceTheSignIn } from '@services/auth/kuploy'
 
 interface LoginClientProps {
   org: any
@@ -39,13 +42,13 @@ const LoginClient = (props: LoginClientProps) => {
   const _session = useLHSession() as any;
 
   // Error state with type information
-  const [error, setError] = useState('')
-  const [errorType, setErrorType] = useState<string | null>(null)
+  // One refusal, not a code in one state and its sentence in another: the
+  // page used to keep four, and `setError` without `setShowErrorModal(true)`
+  // put a message nowhere (the SSO and resend failures below).
+  const [refusal, setRefusal] = useState<AuthError | null>(null)
   const [unverifiedEmail, setUnverifiedEmail] = useState<string | null>(null)
   const [isResendingVerification, setIsResendingVerification] = useState(false)
   const [verificationResent, setVerificationResent] = useState(false)
-  const [showErrorModal, setShowErrorModal] = useState(false)
-  const [retryAfter, setRetryAfter] = useState<number | null>(null)
 
   // FORK (kuploy-cloud#1443): the Kuploy instance that runs this Academy can
   // be its own sign-in. The button only appears when the operator configured
@@ -60,7 +63,9 @@ const LoginClient = (props: LoginClientProps) => {
   // instance and an Academy password they once set still opens the courses.
   // So the form is still reachable, one click away, for anyone who has one.
   const [showPasswordForm, setShowPasswordForm] = useState(false)
-  const instanceIsTheSignIn = kuployName !== null
+  // FORK (kuploy-learnhouse#96): asked of `services/auth/kuploy.ts`, not
+  // worked out here, so `/signup` cannot answer it differently.
+  const instanceIsTheSignIn = isInstanceTheSignIn(kuployName)
   const passwordFormShown = !instanceIsTheSignIn || showPasswordForm
 
   const handleKuploySignIn = () => {
@@ -123,7 +128,7 @@ const LoginClient = (props: LoginClientProps) => {
     try {
       await redirectToSSOLogin(props.org.slug)
     } catch (error: any) {
-      setError(error.message || t('auth.sso_error'))
+      setRefusal({ code: 'SSO_ERROR', message: error.message || t('auth.sso_error') })
       setSsoLoading(false)
     }
   }
@@ -155,10 +160,13 @@ const LoginClient = (props: LoginClientProps) => {
       if (res.success) {
         setVerificationResent(true)
       } else {
-        setError(res.error || t('auth.resend_verification_failed'))
+        setRefusal({
+          code: 'RESEND_FAILED',
+          message: res.error || t('auth.resend_verification_failed'),
+        })
       }
     } catch (_err) {
-      setError(t('auth.resend_verification_failed'))
+      setRefusal({ code: 'RESEND_FAILED', message: t('auth.resend_verification_failed') })
     } finally {
       setIsResendingVerification(false)
     }
@@ -174,12 +182,9 @@ const LoginClient = (props: LoginClientProps) => {
     validateOnChange: true,
     onSubmit: async (values, {validateForm, setErrors, setSubmitting}) => {
       setIsSubmitting(true)
-      setError('')
-      setErrorType(null)
+      setRefusal(null)
       setUnverifiedEmail(null)
       setVerificationResent(false)
-      setShowErrorModal(false)
-      setRetryAfter(null)
 
       const errors = await validateForm(values);
       if (Object.keys(errors).length > 0) {
@@ -202,45 +207,15 @@ const LoginClient = (props: LoginClientProps) => {
       });
 
       if (res && res.error) {
-        let loginErrorType: string | null = null
-        // Try to parse the error message for error codes
-        try {
-          // The error from next-auth might contain our structured error
-          const errorData = JSON.parse(res.error);
-          if (errorData.code) {
-            loginErrorType = errorData.code;
-            setErrorType(errorData.code);
-            setError(errorData.message || t('auth.wrong_email_password'));
-            if (errorData.code === 'EMAIL_NOT_VERIFIED') {
-              setUnverifiedEmail(errorData.email || values.email);
-            }
-            if (errorData.retry_after) {
-              setRetryAfter(errorData.retry_after);
-            }
-          } else {
-            setError(t('auth.wrong_email_password'));
-          }
-        } catch {
-          // If parsing fails, check for specific error strings
-          if (res.error.includes('EMAIL_NOT_VERIFIED')) {
-            loginErrorType = 'EMAIL_NOT_VERIFIED';
-            setErrorType('EMAIL_NOT_VERIFIED');
-            setError(t('auth.email_not_verified_message'));
-            setUnverifiedEmail(values.email);
-          } else if (res.error.includes('ACCOUNT_LOCKED')) {
-            loginErrorType = 'ACCOUNT_LOCKED';
-            setErrorType('ACCOUNT_LOCKED');
-            setError(t('auth.account_locked_message'));
-          } else if (res.error.includes('RATE_LIMITED')) {
-            loginErrorType = 'RATE_LIMITED';
-            setErrorType('RATE_LIMITED');
-            setError(t('auth.rate_limited_message'));
-          } else {
-            setError(t('auth.wrong_email_password'));
-          }
+        // One reader for every shape that lands in `error`, so a refusal the
+        // API worded cannot fall through to "wrong email or password"
+        // (learnhouse#83, #87) — see `services/auth/authErrors`.
+        const parsed = parseSignInError(res.error)
+        setRefusal(parsed)
+        if (parsed.code === 'EMAIL_NOT_VERIFIED') {
+          setUnverifiedEmail(parsed.email || values.email);
         }
-        track(AnalyticsEvent.LoginFailed, { method: 'credentials', error_type: loginErrorType })
-        setShowErrorModal(true);
+        track(AnalyticsEvent.LoginFailed, { method: 'credentials', error_type: parsed.code })
         setIsSubmitting(false);
       } else {
         track(AnalyticsEvent.LoginSucceeded, { method: 'credentials' })
@@ -252,68 +227,19 @@ const LoginClient = (props: LoginClientProps) => {
 
   return (
     <AuthLayout org={props.org} welcomeText={t('auth.login_to')}>
-        {/* Error Top Bar */}
-        {showErrorModal && (
-          <div className={`
-            w-full px-4 py-3 flex items-center justify-between gap-3 animate-in slide-in-from-top duration-200
-            ${errorType === 'EMAIL_NOT_VERIFIED' && !verificationResent ? 'bg-amber-500 text-white' : ''}
-            ${verificationResent ? 'bg-green-500 text-white' : ''}
-            ${errorType === 'ACCOUNT_LOCKED' ? 'bg-red-500 text-white' : ''}
-            ${errorType === 'RATE_LIMITED' ? 'bg-orange-500 text-white' : ''}
-            ${error && !verificationResent && errorType !== 'EMAIL_NOT_VERIFIED' && errorType !== 'ACCOUNT_LOCKED' && errorType !== 'RATE_LIMITED' ? 'bg-red-500 text-white' : ''}
-          `}>
-            <div className="flex items-center gap-3 flex-1 min-w-0">
-              {errorType === 'EMAIL_NOT_VERIFIED' && !verificationResent && <Mail size={18} className="shrink-0" />}
-              {verificationResent && <Mail size={18} className="shrink-0" />}
-              {errorType === 'ACCOUNT_LOCKED' && <Lock size={18} className="shrink-0" />}
-              {errorType === 'RATE_LIMITED' && <Clock size={18} className="shrink-0" />}
-              {error && !verificationResent && errorType !== 'EMAIL_NOT_VERIFIED' && errorType !== 'ACCOUNT_LOCKED' && errorType !== 'RATE_LIMITED' && <AlertTriangle size={18} className="shrink-0" />}
-
-              <div className="flex-1 min-w-0">
-                {errorType === 'EMAIL_NOT_VERIFIED' && !verificationResent && (
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-sm font-medium">{t('auth.email_not_verified_message')}</span>
-                    <button
-                      type="button"
-                      onClick={handleResendVerification}
-                      disabled={isResendingVerification}
-                      className="text-sm underline hover:no-underline disabled:opacity-50"
-                    >
-                      {isResendingVerification ? t('common.loading') : t('auth.resend_verification_email')}
-                    </button>
-                  </div>
-                )}
-                {verificationResent && (
-                  <span className="text-sm font-medium">{t('auth.verification_email_resent')} - {t('auth.check_inbox_message')}</span>
-                )}
-                {errorType === 'ACCOUNT_LOCKED' && (
-                  <span className="text-sm font-medium">
-                    {t('auth.account_locked')}
-                    {retryAfter ? ` · ${t('auth.try_again_in', { minutes: Math.max(1, Math.ceil(retryAfter / 60)) })}` : ''}
-                  </span>
-                )}
-                {errorType === 'RATE_LIMITED' && (
-                  <span className="text-sm font-medium">
-                    {t('auth.rate_limited')}
-                    {retryAfter ? ` · ${t('auth.try_again_in', { minutes: Math.max(1, Math.ceil(retryAfter / 60)) })}` : ''}
-                  </span>
-                )}
-                {error && !verificationResent && errorType !== 'EMAIL_NOT_VERIFIED' && errorType !== 'ACCOUNT_LOCKED' && errorType !== 'RATE_LIMITED' && (
-                  <span className="text-sm font-medium">{error}</span>
-                )}
-              </div>
-            </div>
-
-            <button
-              onClick={() => {
-                setShowErrorModal(false)
-                if (verificationResent) setVerificationResent(false)
-              }}
-              className="p-1 hover:bg-white/20 rounded transition-colors shrink-0"
-            >
-              <X size={18} />
-            </button>
-          </div>
+        {/* Error Top Bar — each refusal's rendered output is pinned in
+            `tests/sign-in-refusal.test.mjs`. */}
+        {(refusal || verificationResent) && (
+          <SignInRefusalBar
+            refusal={refusal}
+            verificationResent={verificationResent}
+            isResendingVerification={isResendingVerification}
+            onResend={handleResendVerification}
+            onDismiss={() => {
+              setRefusal(null)
+              if (verificationResent) setVerificationResent(false)
+            }}
+          />
         )}
 
         <div className="flex-1 flex flex-row">
@@ -458,7 +384,15 @@ const LoginClient = (props: LoginClientProps) => {
           </div>
 
           {/* FORK (kuploy-cloud#1443): no sign-up link when the instance is the
-              sign-in. `/signup` itself sends people back here (kuploy-learnhouse#29). */}
+              sign-in. Her account already lives on the operator's instance, so
+              there is nothing here for her to sign up for.
+
+              FORK (kuploy-learnhouse#97): that is the reason. This used to say
+              `/signup` sends people back here, and it does not: #84 replaced
+              that redirect with a form, and the only `router.replace` left in
+              the sign-up folder sends a member who is already in to their org
+              home. The hiding is right; the old reason would have let the next
+              reader keep it for something that stopped being true. */}
           {!instanceIsTheSignIn && (
           <p className="text-center text-gray-600 mt-6">
             {t('auth.no_account')}{' '}

@@ -51,6 +51,112 @@ learnhouse logs
 - Watch for slow queries in the application logs
 - Monitor PostgreSQL connection counts
 
+### Redis
+
+Redis holds the counters that limit how often someone can try to sign in, sign
+up or reset a password. When a limit cannot be counted, LearnHouse turns people
+away instead of letting everyone through. Two different things cause that, and
+they need different fixes:
+
+- **Redis is unreachable** — down, unreachable, or too slow to answer.
+- **Redis is fine but one counter is unreadable** — the key holds something
+  LearnHouse cannot count: a value that is not a number, or not even a plain
+  value. Only the people hitting that one limit are affected.
+
+Both look the same from a browser:
+
+- On **password reset**, people see **"Service temporarily unavailable. Please
+  try again in a minute."**
+- On **sign-in**, people see **"Login failed"**, and on **sign-up**
+  **"Something went wrong"**. Neither page reads this kind of refusal yet.
+  "Login failed" is a useful hint, because a wrong password says **"Incorrect
+  Email or password"** instead — but it is only a hint, since any other error
+  the page cannot read reads "Login failed" too. Someone telling you sign-in or
+  sign-up is broken, for either of the two causes above, is seeing this.
+- The API does send a one-minute retry hint with every one of these refusals.
+  The sign-in page never receives it — the proxy in front of it forwards only
+  the content type — and the sign-up page receives it and ignores it. So do not
+  expect a client to back off on its own.
+- The log carries one line per refusal, beginning `Rate limiter store
+  unavailable`, naming the limit it was checking and what went wrong. Grep for
+  that line to tell this apart from an application error. On sign-in it is the
+  proof; the wording on screen is only the hint.
+
+**The log line tells the two causes apart**, and that is the thing to read
+first. A line looks like this:
+
+```
+Rate limiter store unavailable, refusing 'login:bob': ValueError: invalid literal for int() with base 10: b'not-a-number'
+```
+
+Read the part after the limit's name. There are two answers, and only two:
+
+**One counter is unreadable** — the line says `ValueError`, or `ResponseError`
+with `WRONGTYPE` in it. Redis is healthy and the health check will say so. Do
+not wait for this to clear: LearnHouse refuses before it writes anything, so it
+never puts an expiry on a value it did not write, and whatever did write it may
+not have either. Delete that one key. The limit's name is in the line in single
+quotes, which are not part of it, and the key has a `rate_limit:` prefix — so
+for the line above:
+
+```
+redis-cli DEL rate_limit:login:bob
+```
+
+That limit works again at once. Nothing else is affected and nothing needs
+restarting.
+
+**Redis itself** — anything else the line can say, for example
+`ConnectionError`, `TimeoutError`, `BusyLoadingError`, `AuthenticationError`,
+`OutOfMemoryError` or `ReadOnlyError`. Every limit comes back by itself the
+moment Redis answers normally again, and nothing needs restarting — but **do not
+assume it will get there on its own**. A restart or a slow moment recovers; a
+wrong password, a full instance or a replica that will not accept writes waits
+for you.
+
+**"Redis connection string not found" now means what it says.** Until
+recently that message came back whether the setting was missing or merely
+broken, which sent people looking for something that was already there. Two
+different messages now:
+
+- **"Redis connection string not found"** — there is no setting. Add
+  `LEARNHOUSE_REDIS_CONNECTION_STRING` to your `.env`.
+- **"Redis could not be used — the reason is in the server log"** — the
+  setting is there and did not work, or the configuration itself would not
+  load. The reason is in the app's own log, as a warning, with any password
+  taken out of it.
+
+**If you gave Redis a password, the health check now tells a right one from a
+wrong one.** This matters only if you set `requirepass` yourself. A standard
+install has no Redis password, and the Redis line behaves as it always did: it
+says Redis is answering, and says plainly that no password was tested, because
+there is none in the setting to test with.
+
+If you did set one on the Redis this install runs itself, the Redis line
+connects with the password from `LEARNHOUSE_REDIS_CONNECTION_STRING`, the same
+one the app uses. A matching password now comes back green. Before this, the
+check pinged without any password, so Redis answered `NOAUTH Authentication
+required.` and the line went red even when your password was correct — and it
+went red the same way when it was wrong, with no way to tell which you were
+looking at.
+
+**If your Redis runs somewhere else, the health check does not reach it at
+all.** It looks for this install's own Redis container, and when there isn't
+one it says "Redis container not running" and stops there. That line is about
+the container, not about your Redis, which may well be fine. Check an external
+Redis with `redis-cli -u "$LEARNHOUSE_REDIS_CONNECTION_STRING" ping` from a
+machine that can reach it.
+
+**For the rest, the class in the log line is what tells you, not the health
+check.** A full instance or a read-only replica answers the ping normally, so
+the Redis line comes back green while every limit keeps refusing. To confirm
+those two:
+
+```
+redis-cli INFO memory       # used_memory against maxmemory
+redis-cli INFO replication  # role should be master
+```
+
 ## Monitoring Recommendations
 
 For production deployments, consider setting up:
