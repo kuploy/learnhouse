@@ -6,19 +6,30 @@ creates only what the models declare, and only tables that are missing. So every
 index an earlier revision wrote by hand, which no model declares, is simply not
 there -- measured on both instances, kuploy-cloud#1548.
 
-This revision creates those 32 indexes. They come from four earlier revisions:
+This revision creates 32 indexes, drawn from four earlier revisions:
 
 * ``e5f6a7b8c9d0`` (2 on ``activityversion``)
 * ``f6a7b8c9d0e1`` (6 on ``podcast`` and ``podcastepisode``)
-* ``l3m4n5o6p7q8`` (24 across ``activity``, ``block``, ``certifications``,
-  ``certificateuser``, ``coursechapter``, ``usergroup*`` and the discussion
-  tables)
-* ``n4o5p6q7r8s9`` (``ix_superadmin_apitoken_token_hash``)
+* ``l3m4n5o6p7q8`` (29 across ``chapter``, ``activity``, ``block``,
+  ``certifications``, ``certificateuser``, ``coursechapter``, ``usergroup*``
+  and the discussion tables)
+* ``n4o5p6q7r8s9`` (2 on ``superadmin_apitoken``)
 
-That is 33 mentions and 32 indexes: ``ix_activityversion_activity_id`` is
-written by both ``e5f6a7b8c9d0`` and ``l3m4n5o6p7q8``, with the same definition
-both times. Every name and column list here was read out of those four
-revisions' own ``upgrade()`` bodies.
+**Why 32 and not 39.** Those four write 39 ``CREATE INDEX`` statements between
+them. One is a repeat: ``ix_activityversion_activity_id`` is written by both
+``e5f6a7b8c9d0`` and ``l3m4n5o6p7q8``, identically, which leaves 38 distinct
+indexes. Six of the 38 are left out, because a model also declares them, so
+``create_all`` makes them and they are already present -- three on ``chapter``
+by ``index=True`` (``src/db/courses/chapters.py:22,25,31``) and three by an
+explicit ``Index()`` in ``__table_args__``
+(``src/db/communities/discussions.py:26``,
+``src/db/communities/discussion_comments.py:14``,
+``src/db/superadmin_api_tokens.py:23``). The remaining 32 are declared by no
+model, which is exactly why they are missing.
+
+Every name and column list below was read out of those four revisions' own
+``upgrade()`` bodies, and ``verify_r8s9t0u1v2w3.py`` parses them again and
+re-derives the split, so this paragraph is checked rather than asserted.
 
 **Why ``IF NOT EXISTS``.** Our two instances lack all 32, but an installation
 that ran the chain from the start already has them, and this revision runs there
@@ -33,6 +44,15 @@ longer defines, so they stay written off. None of the 32 indexes below sits on
 one of those tables, so none had to be skipped: every table named here exists in
 both live databases, checked column by column before this was written.
 
+**What ``downgrade()`` undoes.** Only the indexes this revision actually
+created. ``upgrade()`` looks each one up before creating it and leaves a comment
+on the ones that were missing; ``downgrade()`` drops only those. So on an
+installation that ran the chain from the start, where all 32 already existed,
+upgrading creates nothing and downgrading removes nothing. Without that, the
+``IF NOT EXISTS`` would make the CREATE conditional while the DROP stayed
+absolute, and a downgrade there would quietly take away 32 indexes that belong
+to the four earlier revisions.
+
 ``order`` is a reserved word in PostgreSQL, so every column is quoted.
 
 Revision ID: r8s9t0u1v2w3
@@ -43,6 +63,7 @@ Create Date: 2026-12-05
 from typing import Sequence, Union
 
 from alembic import op
+import sqlalchemy as sa
 
 
 # revision identifiers, used by Alembic.
@@ -89,17 +110,48 @@ INDEXES = [
 ]
 
 
+MARKER = 'created by alembic revision r8s9t0u1v2w3'
+
+
 def upgrade() -> None:
+    bind = op.get_bind()
     for name, table, columns in INDEXES:
         cols = ', '.join('"%s"' % c for c in columns)
+        existed = bind.execute(
+            sa.text(
+                "SELECT 1 FROM pg_indexes "
+                "WHERE schemaname = current_schema() AND indexname = :n"
+            ),
+            {"n": name},
+        ).scalar()
         op.execute(
             'CREATE INDEX IF NOT EXISTS %s ON "%s" (%s)' % (name, table, cols)
         )
+        if not existed:
+            # The marker is what makes downgrade() faithful: it records that
+            # this revision, and not one of the four earlier ones, is why the
+            # index is there. A comment survives restarts and dumps, which a
+            # table of our own would too, but this needs no table.
+            op.execute("COMMENT ON INDEX %s IS '%s'" % (name, MARKER))
 
 
 def downgrade() -> None:
-    # Drops exactly what upgrade() created, and nothing else. An installation
-    # that already had these indexes before this revision ran loses them here --
-    # which is the same thing the four source revisions' own downgrades do.
+    # Drops only the indexes upgrade() actually created, which it knows from
+    # the marker it left. On an installation that ran the chain properly these
+    # indexes predate this revision, upgrade() created none of them, and so this
+    # drops none of them. Without the marker the pair is asymmetric: the CREATE
+    # is conditional and the DROP would not be, so a downgrade on such an
+    # installation would silently take away 32 indexes it never made.
+    bind = op.get_bind()
     for name, _table, _columns in INDEXES:
-        op.execute('DROP INDEX IF EXISTS %s' % name)
+        ours = bind.execute(
+            sa.text(
+                "SELECT 1 FROM pg_class c "
+                "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE c.relname = :n AND n.nspname = current_schema() "
+                "  AND obj_description(c.oid, 'pg_class') = :marker"
+            ),
+            {"n": name, "marker": MARKER},
+        ).scalar()
+        if ours:
+            op.execute('DROP INDEX IF EXISTS %s' % name)

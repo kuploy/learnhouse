@@ -16,7 +16,25 @@ there, and then runs ``upgrade head`` again. Every ``CREATE INDEX`` therefore
 meets an index that already exists. A stamp runs no SQL, so this is the only way
 to make the revision execute twice against the same schema.
 
-``downgrade()`` is checked too: after it, none of the 32 may remain.
+``downgrade()`` is checked three ways. After the first, none of the 32 may
+remain. The second runs it again over the schema it just cleared and requires
+that nothing raises. The third rebuilds the other installation -- one that ran
+the chain properly, so all 32 predate this revision -- and requires that
+upgrading and downgrading over it change nothing, because none of those indexes
+is this revision's to remove.
+
+The ``IF EXISTS`` on the ``DROP`` is NOT pinned by any of them, and taking it
+off leaves this verifier green. The marker query decides whether each ``DROP``
+runs, and an index that is not there carries no marker, so nothing this file can
+build makes a ``DROP`` meet a missing index. Do not read the second check as
+cover for it.
+
+Nothing here is a hand copy of the revision's list. The 38 indexes the four
+source revisions write are parsed out of their own ``upgrade()`` bodies, and the
+ones a ``create_all`` schema turns out to already have are what this revision
+must leave alone. What is left is what it owes, and the revision's own list has
+to equal it exactly. A wrong name planted in both this file and the revision
+cannot survive, because this file holds no list to plant it in.
 
 Run a scratch PostgreSQL, then run this::
 
@@ -30,6 +48,7 @@ It prints one line per phase and exits non-zero if anything is wrong. Override
 the database with VERIFY_DB_URL, and the alembic config with VERIFY_ALEMBIC_INI.
 """
 import os
+import re
 import sys
 
 # config.py refuses to load without one; nothing here signs anything.
@@ -54,46 +73,75 @@ for root, dirs, files in os.walk("src/db"):
         if f.endswith(".py") and f != "__init__.py":
             importlib.import_module(f"{base}.{f[:-3]}")
 
-# The 32 indexes this revision owes, written out here independently of the
-# revision itself. Importing the revision's own list would make every check
-# below agree with whatever that list happens to say, so deleting an entry from
-# it would pass. These names and columns were read out of the four source
-# revisions' ``upgrade()`` bodies: ``e5f6a7b8c9d0``, ``f6a7b8c9d0e1``,
-# ``l3m4n5o6p7q8`` and ``n4o5p6q7r8s9``.
-INDEXES = [
-    ('ix_activity_last_modified_by_id', 'activity', ['last_modified_by_id']),
-    ('ix_activityversion_activity_id', 'activityversion', ['activity_id']),
-    ('ix_activityversion_org_id', 'activityversion', ['org_id']),
-    ('ix_activityversion_version_number', 'activityversion', ['activity_id', 'version_number']),
-    ('ix_block_activity_id', 'block', ['activity_id']),
-    ('ix_block_chapter_id', 'block', ['chapter_id']),
-    ('ix_block_course_id', 'block', ['course_id']),
-    ('ix_block_org_id', 'block', ['org_id']),
-    ('ix_certificateuser_certification_id', 'certificateuser', ['certification_id']),
-    ('ix_certificateuser_user_id', 'certificateuser', ['user_id']),
-    ('ix_certifications_course_id', 'certifications', ['course_id']),
-    ('ix_coursechapter_org_id', 'coursechapter', ['org_id']),
-    ('ix_discussion_author_id', 'discussion', ['author_id']),
-    ('ix_discussioncomment_author_id', 'discussioncomment', ['author_id']),
-    ('ix_discussioncommentvote_comment_id', 'discussioncommentvote', ['comment_id']),
-    ('ix_discussioncommentvote_user_id', 'discussioncommentvote', ['user_id']),
-    ('ix_discussionvote_discussion_id', 'discussionvote', ['discussion_id']),
-    ('ix_discussionvote_user_id', 'discussionvote', ['user_id']),
-    ('ix_podcast_org_id', 'podcast', ['org_id']),
-    ('ix_podcast_podcast_uuid', 'podcast', ['podcast_uuid']),
-    ('ix_podcastepisode_episode_uuid', 'podcastepisode', ['episode_uuid']),
-    ('ix_podcastepisode_order', 'podcastepisode', ['podcast_id', 'order']),
-    ('ix_podcastepisode_org_id', 'podcastepisode', ['org_id']),
-    ('ix_podcastepisode_podcast_id', 'podcastepisode', ['podcast_id']),
-    ('ix_superadmin_apitoken_token_hash', 'superadmin_apitoken', ['token_hash']),
-    ('ix_ugr_org_id', 'usergroupresource', ['org_id']),
-    ('ix_ugr_resource_uuid', 'usergroupresource', ['resource_uuid']),
-    ('ix_ugr_usergroup_id', 'usergroupresource', ['usergroup_id']),
-    ('ix_ugu_org_id', 'usergroupuser', ['org_id']),
-    ('ix_ugu_user_id', 'usergroupuser', ['user_id']),
-    ('ix_ugu_user_org', 'usergroupuser', ['user_id', 'org_id']),
-    ('ix_ugu_usergroup_id', 'usergroupuser', ['usergroup_id']),
-]
+# The indexes the four source revisions create, parsed out of their own
+# ``upgrade()`` bodies. Their ``downgrade()`` bodies are deliberately not read:
+# a downgrade re-creates what its upgrade dropped, so reading the whole file
+# inverts the answer for any revision that drops something.
+import ast
+
+SOURCE_REVISIONS = (
+    "e5f6a7b8c9d0",
+    "f6a7b8c9d0e1",
+    "l3m4n5o6p7q8",
+    "n4o5p6q7r8s9",
+)
+VERSIONS = os.path.join(API, "migrations", "versions")
+_CREATE = re.compile(
+    r"CREATE\s+INDEX(?:\s+IF\s+NOT\s+EXISTS)?\s+(\S+)\s+ON\s+(\S+)\s*\(([^)]*)\)",
+    re.I,
+)
+
+
+def source_indexes():
+    """(name, table, columns) for every index the source revisions create.
+
+    Both spellings count: ``op.create_index(...)`` and a raw
+    ``op.execute('CREATE INDEX ...')``.
+    """
+    found, statements = {}, 0
+    for rev in SOURCE_REVISIONS:
+        matches = [
+            f for f in os.listdir(VERSIONS) if f.startswith(rev + "_") and f.endswith(".py")
+        ]
+        if len(matches) != 1:
+            raise SystemExit(f"expected one file for {rev}, found {matches}")
+        tree = ast.parse(open(os.path.join(VERSIONS, matches[0])).read())
+        upgrades = [
+            n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "upgrade"
+        ]
+        if len(upgrades) != 1:
+            raise SystemExit(f"{rev} has {len(upgrades)} upgrade() functions")
+        for node in ast.walk(upgrades[0]):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                continue
+            if node.func.attr == "create_index":
+                name, table = node.args[0].value, node.args[1].value
+                cols = tuple(e.value for e in node.args[2].elts)
+            elif node.func.attr == "execute" and node.args and isinstance(
+                node.args[0], ast.Constant
+            ):
+                m = _CREATE.search(node.args[0].value)
+                if not m:
+                    continue
+                name, table = m.group(1), m.group(2)
+                cols = tuple(c.strip().strip('"') for c in m.group(3).split(","))
+            else:
+                continue
+            statements += 1
+            key = (name, table, cols)
+            if key in found:
+                continue
+            if name in {n for n, _t, _c in found}:
+                raise SystemExit(f"{name} is written twice with different columns")
+            found[key] = rev
+    return found, statements
+
+
+SOURCE, STATEMENTS = source_indexes()
+print(
+    f"source revisions: {STATEMENTS} CREATE INDEX statements, "
+    f"{len(SOURCE)} distinct indexes"
+)
 
 URL = os.environ.get("VERIFY_DB_URL", "postgresql://probe:probe@localhost:55435/probe")
 INI = os.environ.get("VERIFY_ALEMBIC_INI", "alembic.ini")
@@ -150,25 +198,37 @@ from alembic.config import Config
 cfg = Config(INI)
 cfg.set_main_option("sqlalchemy.url", URL)
 
-wanted = [n for n, _t, _c in INDEXES]
 failures = []
 
-# The revision's own list has to say the same thing. Deleting an entry from it,
-# or pointing one at another column, fails here rather than passing quietly.
-sys.path.insert(0, os.path.join(API, "migrations", "versions"))
-_rev = importlib.import_module("r8s9t0u1v2w3_create_the_indexes_create_all_never_made")
-_theirs = [(n, t_, tuple(c)) for n, t_, c in _rev.INDEXES]
-_ours = [(n, t_, tuple(c)) for n, t_, c in INDEXES]
-if sorted(_theirs) != sorted(_ours):
-    only_rev = sorted(set(_theirs) - set(_ours))
-    only_here = sorted(set(_ours) - set(_theirs))
-    failures.append(
-        f"the revision's list disagrees: only in the revision {only_rev}, "
-        f"only expected here {only_here}"
-    )
-print(f"the revision's own list: {len(_theirs)} entries, agreement checked")
-
 before = live_indexes()
+
+# What a create_all schema already has, this revision must not claim. Those are
+# the source indexes some model also declares, and they are measured here rather
+# than listed, so a model that stops declaring one moves it into the owed set by
+# itself.
+already = sorted(k for k in SOURCE if k[0] in before)
+INDEXES = [(n, t, list(c)) for n, t, c in sorted(SOURCE) if n not in before]
+wanted = [n for n, _t, _c in INDEXES]
+print(
+    f"of those, {len(already)} already exist after create_all (a model declares "
+    f"them) and {len(INDEXES)} do not"
+)
+
+# The revision's own list has to be exactly the owed set. A name or column it
+# gets wrong, an entry it drops, and an index it adds that no source revision
+# writes all fail here.
+sys.path.insert(0, VERSIONS)
+_rev = importlib.import_module("r8s9t0u1v2w3_create_the_indexes_create_all_never_made")
+_theirs = sorted((n, t_, tuple(c)) for n, t_, c in _rev.INDEXES)
+_ours = sorted((n, t_, tuple(c)) for n, t_, c in INDEXES)
+if _theirs != _ours:
+    failures.append(
+        "the revision's list is not the owed set: only in the revision "
+        f"{sorted(set(_theirs) - set(_ours))}, owed but absent from it "
+        f"{sorted(set(_ours) - set(_theirs))}"
+    )
+print(f"the revision's own list: {len(_theirs)} entries, checked against the owed set")
+
 print(f"before the revision: {len(set(wanted) & before)} of {len(wanted)} present")
 
 command.stamp(cfg, PREV_HEAD)
@@ -217,6 +277,56 @@ left = [n for n in wanted if n in live_indexes()]
 print(f"after downgrade: {len(left)} of {len(wanted)} remain")
 if left:
     failures.append(f"downgrade left: {', '.join(left)}")
+
+# And it runs again on a schema that no longer has any of them. Stamp forward
+# and downgrade once more: every index, and with it every marker, is already
+# gone, so the second pass must find nothing of its own and do nothing.
+#
+# Read this for what it is. It does NOT pin the ``IF EXISTS`` on the DROP, and
+# taking that off leaves this verifier green -- measured, not assumed. The
+# marker query is what decides whether each DROP runs at all, and an index that
+# is not there carries no marker, so no state this verifier can build makes a
+# DROP meet a missing index. The ``IF EXISTS`` stays as the cheap guard against
+# the gap between the marker SELECT and the DROP, and nothing here holds it.
+command.stamp(cfg, "r8s9t0u1v2w3")
+try:
+    command.downgrade(cfg, "-1")
+except Exception as exc:  # noqa: BLE001 -- the exception IS the finding
+    failures.append(f"a second downgrade raised over a schema it already cleared: {exc}")
+print("downgrade runs twice over, nothing raised (does not pin IF EXISTS -- see comment)")
+
+# The installation that ran the chain properly. Rebuild the schema, create the
+# 32 by hand the way the four earlier revisions do -- no marker, because they
+# leave none -- then upgrade and downgrade over the top. The upgrade must create
+# nothing and the downgrade must take nothing away, because none of these
+# indexes is this revision's to remove.
+with engine.begin() as c:
+    c.execute(text("DROP SCHEMA public CASCADE"))
+    c.execute(text("CREATE SCHEMA public"))
+SQLModel.metadata.create_all(engine)
+with engine.begin() as c:
+    for name, table, cols in INDEXES:
+        quoted = ", ".join('"%s"' % col for col in cols)
+        c.execute(text('CREATE INDEX %s ON "%s" (%s)' % (name, table, quoted)))
+command.stamp(cfg, PREV_HEAD)
+command.upgrade(cfg, "head")
+kept = [n for n in wanted if n in live_indexes()]
+if len(kept) != len(wanted):
+    failures.append(
+        f"on an installation that already had them, the upgrade lost "
+        f"{len(wanted) - len(kept)} indexes"
+    )
+command.downgrade(cfg, "-1")
+survived = [n for n in wanted if n in live_indexes()]
+print(
+    f"an installation that already had them: {len(survived)} of {len(wanted)} "
+    f"still there after upgrade and downgrade"
+)
+if len(survived) != len(wanted):
+    failures.append(
+        "the downgrade removed indexes this revision never created: "
+        + ", ".join(n for n in wanted if n not in survived)
+    )
 
 print("\nALL CHECKS PASS" if not failures else "\nFAILURES:")
 for f in failures:
