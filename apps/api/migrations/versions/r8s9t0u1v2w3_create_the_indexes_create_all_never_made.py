@@ -15,17 +15,21 @@ This revision creates 32 indexes, drawn from four earlier revisions:
   and the discussion tables)
 * ``n4o5p6q7r8s9`` (2 on ``superadmin_apitoken``)
 
-**Why 32 and not 39.** Those four write 39 ``CREATE INDEX`` statements between
+**Why 32 and not 40.** Those four write 40 ``CREATE INDEX`` statements between
 them. One is a repeat: ``ix_activityversion_activity_id`` is written by both
-``e5f6a7b8c9d0`` and ``l3m4n5o6p7q8``, identically, which leaves 38 distinct
-indexes. Six of the 38 are left out, because a model also declares them, so
-``create_all`` makes them and they are already present -- three on ``chapter``
-by ``index=True`` (``src/db/courses/chapters.py:22,25,31``) and three by an
-explicit ``Index()`` in ``__table_args__``
-(``src/db/communities/discussions.py:26``,
+``e5f6a7b8c9d0`` and ``l3m4n5o6p7q8``, identically, which leaves 39 distinct
+indexes. Seven of the 39 are left out, because a model also declares them, so
+``create_all`` makes them and they are already present -- four by ``index=True``
+(``src/db/courses/chapters.py:22,25,31`` and
+``src/db/courses/certifications.py:42``) and three by an explicit ``Index()`` in
+``__table_args__`` (``src/db/communities/discussions.py:26``,
 ``src/db/communities/discussion_comments.py:14``,
 ``src/db/superadmin_api_tokens.py:23``). The remaining 32 are declared by no
 model, which is exactly why they are missing.
+
+The seventh is the one to watch: ``l3m4n5o6p7q8:78`` writes it as ``CREATE
+UNIQUE INDEX``, not ``CREATE INDEX``, which a reader that matches only the
+latter cannot see. That is how this paragraph first said 39 and 38 and six.
 
 Every name and column list below was read out of those four revisions' own
 ``upgrade()`` bodies, and ``verify_r8s9t0u1v2w3.py`` parses them again and

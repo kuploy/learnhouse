@@ -29,7 +29,7 @@ runs, and an index that is not there carries no marker, so nothing this file can
 build makes a ``DROP`` meet a missing index. Do not read the second check as
 cover for it.
 
-Nothing here is a hand copy of the revision's list. The 38 indexes the four
+Nothing here is a hand copy of the revision's list. The 39 indexes the four
 source revisions write are parsed out of their own ``upgrade()`` bodies, and the
 ones a ``create_all`` schema turns out to already have are what this revision
 must leave alone. What is left is what it owes, and the revision's own list has
@@ -86,10 +86,22 @@ SOURCE_REVISIONS = (
     "n4o5p6q7r8s9",
 )
 VERSIONS = os.path.join(API, "migrations", "versions")
+# ``UNIQUE`` is in here because leaving it out cost a real index. Without it
+# ``l3m4n5o6p7q8:78`` -- a CREATE UNIQUE INDEX -- was invisible to this reader,
+# which reported 39 statements where there are 40. That one is model-declared
+# and so excluded anyway, so the owed set was right by luck. A future unique
+# index would have gone missing instead.
 _CREATE = re.compile(
-    r"CREATE\s+INDEX(?:\s+IF\s+NOT\s+EXISTS)?\s+(\S+)\s+ON\s+(\S+)\s*\(([^)]*)\)",
+    r"CREATE\s+(?:UNIQUE\s+)?INDEX(?:\s+IF\s+NOT\s+EXISTS)?"
+    r"\s+(\S+)\s+ON\s+(\S+)\s*\(([^)]*)\)",
     re.I,
 )
+
+
+# Deliberately loose, and used only to decide whether _CREATE should have
+# matched. It must stay independent of _CREATE: the two patterns agreeing is
+# the whole point of the check.
+_LOOKS_LIKE_CREATE_INDEX = re.compile(r"\bCREATE\b(?!.*\bDROP\b).*\bINDEX\b", re.I | re.S)
 
 
 def source_indexes():
@@ -114,26 +126,47 @@ def source_indexes():
         for node in ast.walk(upgrades[0]):
             if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
                 continue
+            written = []
             if node.func.attr == "create_index":
-                name, table = node.args[0].value, node.args[1].value
-                cols = tuple(e.value for e in node.args[2].elts)
+                written.append(
+                    (
+                        node.args[0].value,
+                        node.args[1].value,
+                        tuple(e.value for e in node.args[2].elts),
+                    )
+                )
             elif node.func.attr == "execute" and node.args and isinstance(
                 node.args[0], ast.Constant
             ):
-                m = _CREATE.search(node.args[0].value)
-                if not m:
+                # finditer, not search: one execute() may carry more than one
+                # statement, and search would keep the first and lose the rest.
+                sql = node.args[0].value
+                for m in _CREATE.finditer(sql):
+                    written.append(
+                        (
+                            m.group(1),
+                            m.group(2).strip('"'),
+                            tuple(c.strip().strip('"') for c in m.group(3).split(",")),
+                        )
+                    )
+                # The floor under _CREATE. Anything in an upgrade() that creates
+                # an index has to come out of this reader understood, or the run
+                # stops. Without it, a spelling the pattern does not cover --
+                # CREATE UNIQUE INDEX was one, and cost a real index -- drops out
+                # of the owed set in silence and everything downstream agrees.
+                if _LOOKS_LIKE_CREATE_INDEX.search(sql) and not written:
+                    raise SystemExit(
+                        f"{rev}: upgrade() creates an index this reader could not "
+                        f"parse, so the owed set would be short: {sql.strip()!r}"
+                    )
+            for name, table, cols in written:
+                statements += 1
+                key = (name, table, cols)
+                if key in found:
                     continue
-                name, table = m.group(1), m.group(2)
-                cols = tuple(c.strip().strip('"') for c in m.group(3).split(","))
-            else:
-                continue
-            statements += 1
-            key = (name, table, cols)
-            if key in found:
-                continue
-            if name in {n for n, _t, _c in found}:
-                raise SystemExit(f"{name} is written twice with different columns")
-            found[key] = rev
+                if name in {n for n, _t, _c in found}:
+                    raise SystemExit(f"{name} is written twice with different columns")
+                found[key] = rev
     return found, statements
 
 
