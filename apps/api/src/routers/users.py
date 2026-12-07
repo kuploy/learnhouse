@@ -56,6 +56,14 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+# Routes an API token may call. Everything on ``router`` is mounted behind
+# ``get_non_api_token_user`` and so 403s every token; this second router is
+# mounted at the same ``/users`` prefix behind
+# ``require_authenticated_user_or_api_token`` instead, which still refuses
+# anonymous callers but admits a token. Put a route here only when a token
+# reading it learns nothing a token cannot already reach (#109).
+token_readable_router = APIRouter()
+
 SESSION_CACHE_TTL = 600  # 10 minutes
 
 
@@ -346,33 +354,6 @@ async def api_get_user_by_id(
     Returns a restricted view — sensitive fields (is_superadmin, signup_method) are excluded.
     """
     return await read_user_by_id(request, db_session, current_user, user_id)
-
-
-@router.get(
-    "/uuid/{user_uuid}",
-    response_model=UserReadPublic,
-    tags=["users"],
-    summary="Get user by UUID",
-    description="Get a user by UUID. Requires authentication to prevent user enumeration attacks. Sensitive fields (`is_superadmin`, `signup_method`) are excluded.",
-    responses={
-        200: {"description": "Public view of the user.", "model": UserReadPublic},
-        401: {"description": "Authentication required"},
-    },
-)
-async def api_get_user_by_uuid(
-    *,
-    request: Request,
-    db_session: AsyncSession = Depends(get_db_session),
-    current_user: PublicUser = Depends(get_authenticated_user),
-    user_uuid: str,
-) -> UserReadPublic:
-    """
-    Get User by UUID.
-
-    SECURITY: Requires authentication to prevent user enumeration attacks.
-    Returns a restricted view — sensitive fields (is_superadmin, signup_method) are excluded.
-    """
-    return await read_user_by_uuid(request, db_session, current_user, user_uuid)
 
 
 @router.get(
@@ -835,3 +816,34 @@ async def api_get_user_courses(
         page=page,
         limit=limit,
     )
+
+
+@token_readable_router.get(
+    "/uuid/{user_uuid}",
+    response_model=UserReadPublic,
+    tags=["users"],
+    summary="Get user by UUID",
+    description="Get a user by UUID. Requires authentication to prevent user enumeration attacks. Sensitive fields (`is_superadmin`, `signup_method`) are excluded.",
+    responses={
+        200: {"description": "Public view of the user.", "model": UserReadPublic},
+        401: {"description": "Authentication required"},
+    },
+)
+async def api_get_user_by_uuid(
+    *,
+    request: Request,
+    db_session: AsyncSession = Depends(get_db_session),
+    current_user: PublicUser = Depends(get_authenticated_user),
+    user_uuid: str,
+) -> UserReadPublic:
+    """
+    Get User by UUID.
+
+    SECURITY: Requires authentication to prevent user enumeration attacks.
+    Returns a restricted view — sensitive fields (is_superadmin, signup_method) are excluded.
+
+    This one lookup is on ``token_readable_router``, so an org API token may
+    call it. Cloud needs the numeric id to write a lab grade back, and the
+    assignment endpoints it already reaches hand out the same ids (#109).
+    """
+    return await read_user_by_uuid(request, db_session, current_user, user_uuid)

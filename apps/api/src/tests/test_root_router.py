@@ -97,6 +97,10 @@ def _install_stub_modules(monkeypatch: pytest.MonkeyPatch) -> None:
     ]:
         install_router_module(f"src.routers.{name}", f"src.routers.{name}")
 
+    sys.modules["src.routers.users"].token_readable_router = _named_router(
+        "src.routers.users.token_readable_router"
+    )
+
     install_router_module("src.routers.utils", "src.routers.utils")
 
     install_router_module(
@@ -321,6 +325,21 @@ class TestRootRouter:
         assert users["prefix"] == "/users"
         assert users["tags"] == ["users"]
         assert _dependency_names(users) == ["get_non_api_token_user"]
+
+        # #109: one /users route is reachable by an org API token — the uuid
+        # lookup cloud needs to turn a webhook's user_uuid into the numeric id
+        # the grading endpoints take. A second mount at the same prefix, so
+        # the dependency on THIS one is what decides whether a token gets in.
+        token_readable = next(
+            call
+            for call in calls
+            if call["router_name"] == "src.routers.users.token_readable_router"
+        )
+        assert token_readable["prefix"] == "/users"
+        assert token_readable["tags"] == ["users"]
+        assert _dependency_names(token_readable) == [
+            "require_authenticated_user_or_api_token"
+        ]
 
         usergroups = next(
             call for call in calls if call["router_name"] == "src.routers.usergroups"
