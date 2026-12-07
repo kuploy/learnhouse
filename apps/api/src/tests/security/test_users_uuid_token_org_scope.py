@@ -1,0 +1,134 @@
+"""A token resolving a user uuid stays inside its own organization.
+
+#110 opened ``GET /api/v1/users/uuid/{user_uuid}`` to org API tokens so cloud
+can turn the uuid in an ``assignment_submitted`` webhook into the numeric id
+the grading endpoints take. Nothing else on that route holds the organization
+boundary: ``_verify_api_token_org_boundary`` (``src/security/auth.py``) only
+compares an ``org_id`` it finds in the path or the query string, and this route
+carries neither. So a token for one org could resolve another org's learner —
+name, username, avatar, bio — which is the one thing ``APITokenUser.org_id``
+exists to prevent (learnhouse#111).
+
+These run the real service against real tables, not a patch, because the
+membership JOIN and the generic 404 are the whole fix.
+"""
+
+from datetime import datetime
+
+import pytest
+from fastapi import HTTPException
+from starlette.requests import Request
+
+from src.db.organizations import Organization
+from src.db.user_organizations import UserOrganization
+from src.db.users import APITokenUser, AnonymousUser, User
+from src.services.users.users import read_user_by_uuid
+
+
+ASSIGNMENTS_READ = {"assignments": {"action_read": True}}
+
+
+def _request() -> Request:
+    return Request({"type": "http", "method": "GET", "path": "/", "headers": []})
+
+
+async def _org(db, org_id: int, slug: str) -> Organization:
+    org = Organization(
+        id=org_id,
+        name=slug,
+        slug=slug,
+        email=f"{slug}@example.com",
+        org_uuid=f"org_{slug}",
+        creation_date=str(datetime.now()),
+        update_date=str(datetime.now()),
+    )
+    db.add(org)
+    await db.commit()
+    return org
+
+
+async def _learner(db, user_id: int, org_id: int) -> User:
+    user = User(
+        id=user_id,
+        username=f"trainee{user_id}",
+        first_name="Tra",
+        last_name="Inee",
+        email=f"trainee{user_id}@example.com",
+        password="hashed",
+        user_uuid=f"user_trainee{user_id}",
+    )
+    db.add(user)
+    await db.commit()
+    db.add(
+        UserOrganization(
+            user_id=user_id,
+            org_id=org_id,
+            role_id=1,
+            creation_date=str(datetime.now()),
+            update_date=str(datetime.now()),
+        )
+    )
+    await db.commit()
+    return user
+
+
+@pytest.fixture
+async def two_orgs(db):
+    """Org 1 with learner 1, org 2 with learner 2. No shared membership."""
+    await _org(db, 1, "kagny")
+    await _org(db, 2, "other")
+    await _learner(db, 1, 1)
+    await _learner(db, 2, 2)
+
+
+class TestTokenOrgScope:
+    async def test_a_token_reads_its_own_organizations_learner(self, db, two_orgs):
+        token = APITokenUser(id=7, org_id=1, token_name="cloud", rights=ASSIGNMENTS_READ)
+
+        result = await read_user_by_uuid(_request(), db, token, "user_trainee1")
+
+        # the numeric id is what the grading call needs
+        assert result.id == 1
+
+    async def test_a_token_cannot_read_another_organizations_learner(self, db, two_orgs):
+        token = APITokenUser(id=7, org_id=1, token_name="cloud", rights=ASSIGNMENTS_READ)
+
+        with pytest.raises(HTTPException) as refused:
+            await read_user_by_uuid(_request(), db, token, "user_trainee2")
+
+        assert refused.value.status_code == 404
+
+    async def test_the_refusal_does_not_say_the_uuid_exists_elsewhere(self, db, two_orgs):
+        """A foreign learner and a uuid nobody has answer identically.
+
+        A 403 "not in this organization" would confirm the uuid is real, which
+        is the same leak in miniature.
+        """
+        token = APITokenUser(id=7, org_id=1, token_name="cloud", rights=ASSIGNMENTS_READ)
+
+        with pytest.raises(HTTPException) as foreign:
+            await read_user_by_uuid(_request(), db, token, "user_trainee2")
+        with pytest.raises(HTTPException) as absent:
+            await read_user_by_uuid(_request(), db, token, "user_nobody")
+
+        assert (foreign.value.status_code, foreign.value.detail) == (
+            absent.value.status_code,
+            absent.value.detail,
+        )
+
+    async def test_a_token_without_assignments_read_is_refused(self, db, two_orgs):
+        """Any valid token reaches the route; only the grading right gets through it."""
+        for rights in (None, {}, {"courses": {"action_read": True}}, {"assignments": {}}):
+            token = APITokenUser(id=7, org_id=1, token_name="cloud", rights=rights)
+
+            with pytest.raises(HTTPException) as refused:
+                await read_user_by_uuid(_request(), db, token, "user_trainee1")
+
+            assert refused.value.status_code == 403, rights
+            assert "assignments" in refused.value.detail, rights
+
+    async def test_a_signed_in_person_is_unchanged(self, db, two_orgs):
+        """The scoping is for tokens only; #111 covers the session case."""
+        result = await read_user_by_uuid(_request(), db, AnonymousUser(), "user_trainee2")
+
+        assert result.id == 2

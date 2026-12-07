@@ -18,6 +18,7 @@ from httpx import ASGITransport, AsyncClient
 from src.core.events.database import get_db_session
 from src.db.users import UserReadPublic
 from src.routers.users import router as users_router
+from src.routers.users import token_readable_router
 from src.security.auth import get_current_user, get_authenticated_user
 
 
@@ -30,6 +31,9 @@ from src.security.auth import get_current_user, get_authenticated_user
 def app(db, admin_user):
     app = FastAPI()
     app.include_router(users_router, prefix="/api/v1/users")
+    # the uuid lookup lives on its own router so an API token can reach it
+    # (#109); mounted here too, or these tests 404 on a route that exists.
+    app.include_router(token_readable_router, prefix="/api/v1/users")
     app.dependency_overrides[get_db_session] = lambda: db
     app.dependency_overrides[get_current_user] = lambda: admin_user
     app.dependency_overrides[get_authenticated_user] = lambda: admin_user
