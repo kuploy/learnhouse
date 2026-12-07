@@ -60,6 +60,15 @@ async def get_non_api_token_user(user = Depends(get_current_user)):
 require_authenticated_user = get_authenticated_non_api_token_user
 
 # API Routes
+# Two mounts at /users, holding disjoint paths. This one carries the single
+# route an org API token may call; everything else stays shut to tokens in the
+# mount below. See users.token_readable_router (#109).
+v1_router.include_router(
+    users.token_readable_router,
+    prefix="/users",
+    tags=["users"],
+    dependencies=[Depends(require_authenticated_user_or_api_token)]
+)
 v1_router.include_router(
     users.router,
     prefix="/users",
