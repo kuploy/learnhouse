@@ -341,6 +341,18 @@ class TestRootRouter:
             "require_authenticated_user_or_api_token"
         ]
 
+        # ...and those two are the ONLY mounts at /users. Asserting each by name
+        # leaves a third mount free to add a door: a router included here behind
+        # `require_authenticated_user_or_api_token` opens its routes to any token
+        # without either check `read_user_by_uuid` does, and no test under
+        # tests/security can see the mount list (#110 review).
+        assert sorted(
+            call["router_name"] for call in calls if call["prefix"] == "/users"
+        ) == [
+            "src.routers.users",
+            "src.routers.users.token_readable_router",
+        ]
+
         usergroups = next(
             call for call in calls if call["router_name"] == "src.routers.usergroups"
         )

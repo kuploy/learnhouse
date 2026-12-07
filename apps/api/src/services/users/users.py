@@ -612,13 +612,11 @@ def _verify_token_may_read_a_learner(api_token_user: APITokenUser) -> None:
     bucket from the element's own uuid prefix and so would read ``users`` — a
     type no token may touch at all.
     """
-    rights = api_token_user.rights
-    bucket = rights.get("assignments") if isinstance(rights, dict) else getattr(rights, "assignments", None)
-    allowed = (
-        bucket.get("action_read", False)
-        if isinstance(bucket, dict)
-        else getattr(bucket, "action_read", False)
-    ) if bucket else False
+    # ``APITokenUser.rights`` is ``Optional[dict]``, so pydantic refuses an
+    # object: dicts and None are the only shapes that reach here.
+    rights = api_token_user.rights if isinstance(api_token_user.rights, dict) else {}
+    bucket = rights.get("assignments")
+    allowed = bucket.get("action_read", False) if isinstance(bucket, dict) else False
     if not allowed:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -646,6 +644,12 @@ async def read_user_by_uuid(
     learner. A user outside the token's organization answers with the same
     generic 404 as a uuid that does not exist, so the refusal does not confirm
     that the uuid is real somewhere else.
+
+    A ``SuperadminAPITokenUser`` is deliberately not an ``APITokenUser``
+    (``db/users.py``), so it takes the unscoped branch and reads any
+    organization's learner — as it did before this scoping existed, on the old
+    mount, and as it does on every other route that checks for an org token by
+    type.
     """
     if isinstance(current_user, APITokenUser):
         _verify_token_may_read_a_learner(current_user)

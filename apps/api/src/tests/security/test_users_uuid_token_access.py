@@ -130,8 +130,9 @@ class TestApiTokenUuidLookup:
         Walks both mounted routers rather than naming a couple of paths, so a
         second route dropped onto ``token_readable_router`` later fails here
         instead of passing. It cannot see a THIRD mount added at ``/users`` in
-        ``src/router.py`` — that is what ``tests/test_root_router.py`` reads —
-        so this pins the routers, not the file that mounts them.
+        ``src/router.py``; ``tests/test_root_router.py`` asserts the mount list
+        at that prefix is exactly these two routers. So this pins the routers,
+        and that one pins the file that mounts them.
         """
         admitted = []
         for route in list(token_readable_router.routes) + list(users_router.routes):
