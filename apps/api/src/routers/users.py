@@ -61,7 +61,10 @@ router = APIRouter()
 # mounted at the same ``/users`` prefix behind
 # ``require_authenticated_user_or_api_token`` instead, which still refuses
 # anonymous callers but admits a token. Put a route here only when a token
-# reading it learns nothing a token cannot already reach (#109).
+# reading it learns nothing a token cannot already reach (#109) — and note that
+# this mount checks neither the organization boundary nor the token's rights, so
+# whatever you put here owes both checks itself, the way ``read_user_by_uuid``
+# does.
 token_readable_router = APIRouter()
 
 SESSION_CACHE_TTL = 600  # 10 minutes
@@ -844,6 +847,9 @@ async def api_get_user_by_uuid(
 
     This one lookup is on ``token_readable_router``, so an org API token may
     call it. Cloud needs the numeric id to write a lab grade back, and the
-    assignment endpoints it already reaches hand out the same ids (#109).
+    assignment endpoints it already reaches hand out the same ids (#109). For a
+    token the service confines the lookup to the token's own organization and
+    requires its ``assignments`` read right; a learner in another organization
+    answers 404, the same as a uuid that does not exist.
     """
     return await read_user_by_uuid(request, db_session, current_user, user_uuid)

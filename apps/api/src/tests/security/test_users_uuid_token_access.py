@@ -12,6 +12,7 @@ back under the token-rejecting mount, if the second mount is dropped, or if
 its dependency is swapped for one that refuses tokens.
 """
 
+import re
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -29,7 +30,16 @@ from src.security.api_token_utils import (
 from src.security.auth import get_authenticated_user, get_current_user
 
 
-TOKEN_USER = APITokenUser(id=7, org_id=1, token_name="cloud")
+# Cloud's own token shape: it holds the ``assignments`` rights bucket, which is
+# what reaches the grading endpoints and what the uuid lookup now also requires
+# (see ``_verify_token_may_read_a_learner``). A token without it is refused by
+# the service — pinned in ``test_users_uuid_token_org_scope.py``.
+TOKEN_USER = APITokenUser(
+    id=7,
+    org_id=1,
+    token_name="cloud",
+    rights={"assignments": {"action_read": True}},
+)
 
 LOOKED_UP = UserReadPublic(
     id=42,
@@ -114,9 +124,24 @@ class TestApiTokenUuidLookup:
         assert "is_superadmin" not in body
         assert "signup_method" not in body
 
-    async def test_the_rest_of_users_is_still_shut_to_a_token(self, client):
-        """The sibling lookups stay 403, so this is one door and not the wall."""
-        for path in ("/api/v1/users/id/42", "/api/v1/users/username/trainee"):
-            response = await client.get(path)
-            assert response.status_code == 403, path
-            assert "API tokens cannot access this resource" in response.json()["detail"]
+    async def test_exactly_one_path_under_users_admits_a_token(self, client):
+        """One door, not the wall: every other route under /users answers 403.
+
+        Walks both mounted routers rather than naming a couple of paths, so a
+        second route dropped onto ``token_readable_router`` later fails here
+        instead of passing. It cannot see a THIRD mount added at ``/users`` in
+        ``src/router.py`` — that is what ``tests/test_root_router.py`` reads —
+        so this pins the routers, not the file that mounts them.
+        """
+        admitted = []
+        for route in list(token_readable_router.routes) + list(users_router.routes):
+            path = re.sub(r"\{[^}]+\}", "x", "/api/v1/users" + route.path)
+            for method in sorted(route.methods):
+                response = await client.request(method, path)
+                if response.status_code == 403 and "API tokens cannot access this resource" in str(
+                    response.json().get("detail", "")
+                ):
+                    continue
+                admitted.append((method, path, response.status_code))
+
+        assert [(m, p) for m, p, _ in admitted] == [("GET", "/api/v1/users/uuid/x")], admitted

@@ -30,6 +30,7 @@ from src.db.organizations import Organization, OrganizationRead
 from src.services.orgs.orgs import get_org_default_language
 from src.db.users import (
     AnonymousUser,
+    APITokenUser,
     InternalUser,
     PublicUser,
     User,
@@ -600,10 +601,35 @@ async def read_user_by_id(
     return UserReadPublic.model_validate(user)
 
 
+def _verify_token_may_read_a_learner(api_token_user: APITokenUser) -> None:
+    """Require the ``assignments`` read right before a token resolves a user uuid.
+
+    This lookup exists so a grade can be written back against a learner
+    (learnhouse#109), and ``assignments`` is the bucket every other token call in
+    that flow is already checked against
+    (``services/courses/activities/assignments.py``). Checked here rather than
+    through ``authorization_verify_api_token_permissions``, which resolves the
+    bucket from the element's own uuid prefix and so would read ``users`` — a
+    type no token may touch at all.
+    """
+    rights = api_token_user.rights
+    bucket = rights.get("assignments") if isinstance(rights, dict) else getattr(rights, "assignments", None)
+    allowed = (
+        bucket.get("action_read", False)
+        if isinstance(bucket, dict)
+        else getattr(bucket, "action_read", False)
+    ) if bucket else False
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="API token does not have 'read' permission for assignments",
+        )
+
+
 async def read_user_by_uuid(
     request: Request,
     db_session: AsyncSession,
-    current_user: PublicUser | AnonymousUser,
+    current_user: PublicUser | AnonymousUser | APITokenUser,
     user_uuid: str,
 ):
     """
@@ -611,9 +637,29 @@ async def read_user_by_uuid(
 
     SECURITY: Returns 404 with generic message to prevent user enumeration.
     Returns UserReadPublic to exclude sensitive fields (is_superadmin, signup_method).
+
+    SECURITY: an API token is confined to its own organization here, by the
+    membership JOIN below. Nothing else does it for this route:
+    ``_verify_api_token_org_boundary`` (``security/auth.py``) only compares an
+    ``org_id`` it finds in the path or query string, and this route carries
+    neither, so without the JOIN a token for one org resolves another org's
+    learner. A user outside the token's organization answers with the same
+    generic 404 as a uuid that does not exist, so the refusal does not confirm
+    that the uuid is real somewhere else.
     """
-    # Get user
-    statement = select(User).where(User.user_uuid == user_uuid)
+    if isinstance(current_user, APITokenUser):
+        _verify_token_may_read_a_learner(current_user)
+        statement = (
+            select(User)
+            .join(
+                UserOrganization,
+                (UserOrganization.user_id == User.id)
+                & (UserOrganization.org_id == current_user.org_id),
+            )
+            .where(User.user_uuid == user_uuid)
+        )
+    else:
+        statement = select(User).where(User.user_uuid == user_uuid)
     user = (await db_session.execute(statement)).scalars().first()
 
     if not user:
