@@ -21,9 +21,14 @@ from starlette.requests import Request
 
 from src.db.organizations import Organization
 from src.db.user_organizations import UserOrganization
-from src.db.users import APITokenUser, AnonymousUser, PublicUser, User
+from src.db.users import (
+    AnonymousUser,
+    APITokenUser,
+    PublicUser,
+    SuperadminAPITokenUser,
+    User,
+)
 from src.services.users.users import read_user_by_uuid
-
 
 ASSIGNMENTS_READ = {"assignments": {"action_read": True}}
 
@@ -246,3 +251,22 @@ class TestSessionOrgScope:
 
         assert own.value.status_code == 404
         assert someone_elses.value.status_code == 404
+
+    async def test_a_superadmin_token_reads_any_organization_by_its_type_alone(
+        self, db, two_orgs
+    ):
+        """Reviewer B's finding: the ``isinstance`` half was unpinned.
+
+        ``SuperadminAPITokenUser`` has no ``is_superadmin`` field and its
+        ``id`` is 0, "NOT a user id" (``db/users.py:140-152``). So reducing the
+        branch to the ``getattr`` alone drops this shape into the scoped
+        branch, where id 0 matches no membership row and every uuid answers
+        404 -- a cross-org token that reads nothing. The type test is what
+        keeps it out of there, and this is the only test that says so.
+        """
+        token = SuperadminAPITokenUser(token_name="probe")
+
+        assert token.id == 0
+        assert not hasattr(token, "is_superadmin")
+        assert (await read_user_by_uuid(_request(), db, token, "user_trainee1")).id == 1
+        assert (await read_user_by_uuid(_request(), db, token, "user_trainee2")).id == 2

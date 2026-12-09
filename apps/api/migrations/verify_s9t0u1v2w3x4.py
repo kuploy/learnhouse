@@ -12,13 +12,19 @@ nothing else.
 What it builds and what it then requires:
 
 * Two ``trailrun`` rows for one (trail, course, user), each with steps, one of
-  them with a step for an activity the other also has. After the upgrade: one
-  run left, the lower id; every activity still has a step on it; and the step
-  that says ``complete`` is the one that survived the collision, not the
-  incomplete row it collided with.
+  them with a step for an activity the other also has. The finished enrolment
+  is deliberately the HIGHER id, so a dedupe that keeps the lowest id fails
+  here: ``admin.py:2421`` counts STATUS_COMPLETED runs for the operator, and
+  that figure must not drop. After the upgrade: one run left, the completed
+  one; every activity still has a step on it; and the step that says
+  ``complete`` is the one that survived the collision.
 * A third run for a different user, with its own step, which must be untouched.
 * Three colliding steps on one run, one of them complete: one left, the
   complete one.
+* A pair of steps that only ``teacher_verified`` separates, where the
+  unverified one has the later ``update_date``: the verified one survives.
+  Without that ORDER BY term the other wins, which is what makes the term
+  measurable rather than decorative.
 * Then both constraints are required to exist and to refuse a duplicate insert
   -- the point of the whole revision, and the thing a passing dedupe says
   nothing about.
@@ -113,43 +119,64 @@ def build():
         c.execute(text(f'ALTER TABLE trailstep DROP CONSTRAINT "{UQ_STEP}"'))
         c.execute(text("ALTER TABLE trailrun DISABLE TRIGGER ALL"))
         c.execute(text("ALTER TABLE trailstep DISABLE TRIGGER ALL"))
-        # runs 1 and 2 are the same (trail, course, user); run 3 is another user
-        for rid, user in ((1, 7), (2, 7), (3, 8)):
+        # Runs 1 and 2 are the same (trail, course, user); run 3 is another
+        # user. Run 2 is the finished enrolment AND the higher id, so a dedupe
+        # that keeps the lowest id turns a completed enrolment into an
+        # in-progress one -- which is what `admin.py:2421` counts.
+        for rid, user, status in (
+            (1, 7, "STATUS_IN_PROGRESS"),
+            (2, 7, "STATUS_COMPLETED"),
+            (3, 8, "STATUS_IN_PROGRESS"),
+        ):
             c.execute(
                 text(
                     "INSERT INTO trailrun (id, status, trail_id, course_id, org_id,"
-                    " user_id, creation_date, update_date) VALUES (:id, 'STATUS_"
-                    "IN_PROGRESS', 1, 1, 1, :u, '2026-01-01 00:00:00.000000',"
+                    " user_id, creation_date, update_date) VALUES (:id, :st, 1, 1,"
+                    " 1, :u, '2026-01-01 00:00:00.000000',"
                     " '2026-01-01 00:00:00.000000')"
                 ),
-                {"id": rid, "u": user},
+                {"id": rid, "u": user, "st": status},
             )
-        # (step id, run, activity, user, complete, update_date)
+        # (step id, run, activity, user, complete, teacher_verified, update_date)
         steps = [
-            (10, 1, 100, 7, False, "2026-01-01 00:00:00.000000"),
-            (11, 1, 101, 7, False, "2026-01-01 00:00:00.000000"),
+            (10, 1, 100, 7, False, False, "2026-01-01 00:00:00.000000"),
+            (11, 1, 101, 7, False, False, "2026-01-01 00:00:00.000000"),
             # run 2 carries a step for activity 100 too, and this is the one
             # that says complete. After the runs merge, 10 and 12 collide.
-            (12, 2, 100, 7, True, "2026-02-01 00:00:00.000000"),
-            (13, 2, 102, 7, False, "2026-01-01 00:00:00.000000"),
+            (12, 2, 100, 7, True, False, "2026-02-01 00:00:00.000000"),
+            (13, 2, 102, 7, False, False, "2026-01-01 00:00:00.000000"),
             # another user's run, untouched by any of it
-            (14, 3, 100, 8, True, "2026-01-01 00:00:00.000000"),
+            (14, 3, 100, 8, True, False, "2026-01-01 00:00:00.000000"),
             # three on one run and one activity; 16 is the complete one and is
             # neither the lowest id nor the latest update_date
-            (15, 3, 103, 8, False, "2026-03-01 00:00:00.000000"),
-            (16, 3, 103, 8, True, "2026-01-01 00:00:00.000000"),
-            (17, 3, 103, 8, False, "2026-04-01 00:00:00.000000"),
+            (15, 3, 103, 8, False, False, "2026-03-01 00:00:00.000000"),
+            (16, 3, 103, 8, True, False, "2026-01-01 00:00:00.000000"),
+            (17, 3, 103, 8, False, False, "2026-04-01 00:00:00.000000"),
+            # a pair that only `teacher_verified` separates: equal on
+            # `complete`, and 19 is both the lower id's loser on update_date
+            # and the one a teacher signed off. Without that term 18 wins on
+            # update_date, so this is what pins it.
+            (18, 3, 104, 8, True, False, "2026-05-01 00:00:00.000000"),
+            (19, 3, 104, 8, True, True, "2026-01-01 00:00:00.000000"),
         ]
-        for sid, run, act, user, complete, upd in steps:
+        for sid, run, act, user, complete, verified, upd in steps:
             c.execute(
                 text(
                     "INSERT INTO trailstep (id, complete, teacher_verified, grade,"
                     " trailrun_id, trail_id, activity_id, course_id, org_id,"
-                    " user_id, creation_date, update_date) VALUES (:id, :c, false,"
+                    " user_id, creation_date, update_date) VALUES (:id, :c, :tv,"
                     " '', :run, 1, :act, 1, 1, :u,"
                     " '2026-01-01 00:00:00.000000', :upd)"
                 ),
-                {"id": sid, "c": complete, "run": run, "act": act, "u": user, "upd": upd},
+                {
+                    "id": sid,
+                    "c": complete,
+                    "tv": verified,
+                    "run": run,
+                    "act": act,
+                    "u": user,
+                    "upd": upd,
+                },
             )
         c.execute(text("ALTER TABLE trailrun ENABLE TRIGGER ALL"))
         c.execute(text("ALTER TABLE trailstep ENABLE TRIGGER ALL"))
@@ -171,23 +198,28 @@ print(
 command.stamp(cfg, PREV_HEAD)
 command.upgrade(cfg, "head")
 
-runs = sorted(r[0] for r in rows("SELECT id FROM trailrun"))
-if runs != [1, 3]:
-    failures.append(f"runs left: {runs} (want [1, 3] -- the lower id of the pair)")
+runs = sorted(rows("SELECT id, status::text FROM trailrun"))
+if runs != [(2, "STATUS_COMPLETED"), (3, "STATUS_IN_PROGRESS")]:
+    failures.append(
+        f"runs left: {runs}, want [(2, 'STATUS_COMPLETED'), (3, "
+        f"'STATUS_IN_PROGRESS')] -- the finished enrolment survives even though "
+        f"it is the higher id, because admin.py:2421 counts it"
+    )
 
 # Every activity the learner had a step for still has one, on the kept run.
-kept = sorted(rows("SELECT activity_id, complete FROM trailstep WHERE trailrun_id = 1"))
+kept = sorted(rows("SELECT activity_id, complete FROM trailstep WHERE trailrun_id = 2"))
 if kept != [(100, True), (101, False), (102, False)]:
     failures.append(
-        f"run 1's steps are {kept}, want [(100, True), (101, False), (102, False)]: "
-        f"the steps of the run that went have to arrive, and the complete row has "
-        f"to win the collision"
+        f"the kept run's steps are {kept}, want [(100, True), (101, False), "
+        f"(102, False)]: the steps of the run that went have to arrive, and the "
+        f"complete row has to win the collision"
     )
 
 other = sorted(rows("SELECT activity_id, complete FROM trailstep WHERE trailrun_id = 3"))
-if other != [(100, True), (103, True)]:
+if other != [(100, True), (103, True), (104, True)]:
     failures.append(
-        f"the other learner's run holds {other}, want [(100, True), (103, True)]"
+        f"the other learner's run holds {other}, want [(100, True), (103, True), "
+        f"(104, True)]"
     )
 
 surviving = sorted(r[0] for r in rows("SELECT id FROM trailstep WHERE activity_id = 103"))
@@ -197,9 +229,17 @@ if surviving != [16]:
         f"that says complete -- not the lowest id (15) and not the latest "
         f"update_date (17)"
     )
+
+verified = sorted(r[0] for r in rows("SELECT id FROM trailstep WHERE activity_id = 104"))
+if verified != [19]:
+    failures.append(
+        f"of the pair only teacher_verified separates, {verified} survived; want "
+        f"[19], the one a teacher signed off -- 18 is the later update_date and "
+        f"the lower id, so without that term it would win"
+    )
 print(
-    f"after the upgrade: runs {runs}, run 1's steps {kept}, "
-    f"activity 103 left with {surviving}"
+    f"after the upgrade: runs {runs}, the kept run's steps {kept}, "
+    f"activity 103 left with {surviving}, activity 104 with {verified}"
 )
 
 have = constraints()
@@ -214,7 +254,8 @@ for table, cols, values in (
      "'STATUS_IN_PROGRESS', 1, 1, 1, 7, '2026-01-01 00:00:00.000000', '2026-01-01 00:00:00.000000'"),
     ("trailstep", "complete, teacher_verified, grade, trailrun_id, trail_id, activity_id,"
      " course_id, org_id, user_id, creation_date, update_date",
-     "false, false, '', 1, 1, 100, 1, 1, 7, '2026-01-01 00:00:00.000000', '2026-01-01 00:00:00.000000'"),
+     # trailrun_id 2 is the run the dedupe keeps; (2, 100, 7) is a live pair.
+     "false, false, '', 2, 1, 100, 1, 1, 7, '2026-01-01 00:00:00.000000', '2026-01-01 00:00:00.000000'"),
 ):
     try:
         with engine.begin() as c:

@@ -15,14 +15,22 @@ ALTER fails and the whole upgrade stops, so this revision has to establish its
 own premise first (learnhouse#104). It does, in three steps, and every one of
 them deletes rows.
 
-1. Duplicate ``trailrun`` rows: keep the lowest id per (trail_id, course_id,
-   user_id). The others' steps are moved onto the kept run BEFORE the delete,
-   because ``trailstep.trailrun_id`` is ``ON DELETE CASCADE`` -- deleting the
-   duplicate run first would take the learner's progress with it.
+1. Duplicate ``trailrun`` rows: keep the one whose ``status`` says the most --
+   STATUS_COMPLETED, then IN_PROGRESS, then PAUSED, then CANCELLED, then the
+   lowest id. Not the lowest id outright: ``admin.py:2421`` counts
+   STATUS_COMPLETED runs for the operator's completed-enrolment figure, so
+   keeping an in-progress row over a finished one drops that number and this
+   revision cannot be undone. The others' steps are moved onto the kept run
+   BEFORE the delete, because ``trailstep.trailrun_id`` is ``ON DELETE
+   CASCADE`` -- deleting the duplicate run first would take the learner's
+   progress with it.
 2. Duplicate ``trailstep`` rows, which step 1 can also create by moving two
    runs' steps onto one run: keep one per (trailrun_id, activity_id, user_id),
    and keep the one that says the most. ``complete`` first, then
-   ``teacher_verified``, then the latest ``update_date``, then the lowest id.
+   ``teacher_verified``, then the latest ``update_date``, then the lowest id,
+   every DESC term ``NULLS LAST``: Postgres sorts DESC as NULLS FIRST, and on a
+   migrated schema nothing here can prove those columns are NOT NULL, so a NULL
+   would otherwise outrank ``true``.
    Keeping an incomplete row over a complete one would un-complete an activity
    the learner has finished, which is the certificate-revoking direction.
 3. Then the two constraints, each behind an ``IF NOT EXISTS`` check on
@@ -64,6 +72,30 @@ CONSTRAINTS = [
 ]
 
 
+# Which duplicate `trailrun` survives. Lowest id was wrong: `status` decides
+# first, because `admin.py:2421` counts STATUS_COMPLETED runs for the operator's
+# completed-enrolment figure, and keeping an in-progress row over a completed
+# one drops that number with nothing to say why. Same direction as step 2 below
+# -- never un-finish something the learner finished. Cast to text so this reads
+# the same whether the column is an enum type or free text, and `::text` keeps
+# the CASE independent of any enum's declared order.
+_RUN_KEEP = """
+                SELECT id,
+                       FIRST_VALUE(id) OVER (
+                           PARTITION BY trail_id, course_id, user_id
+                           ORDER BY CASE status::text
+                                        WHEN 'STATUS_COMPLETED' THEN 0
+                                        WHEN 'STATUS_IN_PROGRESS' THEN 1
+                                        WHEN 'STATUS_PAUSED' THEN 2
+                                        WHEN 'STATUS_CANCELLED' THEN 3
+                                        ELSE 4
+                                    END,
+                                    id ASC
+                       ) AS keep_id
+                  FROM trailrun
+"""
+
+
 def upgrade() -> None:
     # 1a. Move the duplicate runs' steps onto the run that is being kept.
     #     Before the delete below, not after: the FK cascades.
@@ -71,32 +103,22 @@ def upgrade() -> None:
         """
         UPDATE trailstep s
            SET trailrun_id = k.keep_id
-          FROM (
-                SELECT id,
-                       MIN(id) OVER (
-                           PARTITION BY trail_id, course_id, user_id
-                       ) AS keep_id
-                  FROM trailrun
-               ) k
+          FROM (%s) k
          WHERE s.trailrun_id = k.id
            AND k.id <> k.keep_id
         """
+        % _RUN_KEEP
     )
 
     # 1b. And drop the duplicate runs.
     op.execute(
         """
         DELETE FROM trailrun r
-         USING (
-                SELECT id,
-                       MIN(id) OVER (
-                           PARTITION BY trail_id, course_id, user_id
-                       ) AS keep_id
-                  FROM trailrun
-               ) k
+         USING (%s) k
          WHERE r.id = k.id
            AND k.id <> k.keep_id
         """
+        % _RUN_KEEP
     )
 
     # 2. One step per (run, activity, user), keeping the row that says the most.
@@ -111,9 +133,9 @@ def upgrade() -> None:
                         SELECT id,
                                ROW_NUMBER() OVER (
                                    PARTITION BY trailrun_id, activity_id, user_id
-                                   ORDER BY complete DESC,
-                                            teacher_verified DESC,
-                                            update_date DESC,
+                                   ORDER BY complete DESC NULLS LAST,
+                                            teacher_verified DESC NULLS LAST,
+                                            update_date DESC NULLS LAST,
                                             id ASC
                                ) AS rn
                           FROM trailstep
