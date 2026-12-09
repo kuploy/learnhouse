@@ -212,3 +212,37 @@ class TestSessionOrgScope:
             await read_user_by_uuid(_request(), db, AnonymousUser(), "user_trainee2")
 
         assert refused.value.status_code == 404
+
+    async def test_a_person_in_no_organization_resolves_nothing_not_even_themselves(
+        self, db, two_orgs
+    ):
+        """A signed-in session with no membership is ordinary, not exotic.
+
+        Kuploy SSO signup calls ``create_user_without_org`` and then
+        ``join_open_org`` (``services/auth/kuploy.py:381,391``), and that join
+        returns without joining whenever the org cannot be resolved, has no
+        config row, or is invite-only (``:514,523,531``) -- its own docstring
+        says such a person "land[s] as a guest". For a caller like that the
+        membership JOIN matches no row at all, so every uuid answers 404,
+        their own included. Pinned so the next person to widen this route sees
+        the case; no caller in ``apps/web`` exercises it today.
+        """
+        loner = User(
+            id=9,
+            username="trainee9",
+            first_name="Tra",
+            last_name="Inee",
+            email="trainee9@example.com",
+            password="hashed",
+            user_uuid="user_trainee9",
+        )
+        db.add(loner)
+        await db.commit()
+
+        with pytest.raises(HTTPException) as own:
+            await read_user_by_uuid(_request(), db, _person(9), "user_trainee9")
+        with pytest.raises(HTTPException) as someone_elses:
+            await read_user_by_uuid(_request(), db, _person(9), "user_trainee1")
+
+        assert own.value.status_code == 404
+        assert someone_elses.value.status_code == 404

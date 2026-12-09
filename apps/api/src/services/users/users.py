@@ -661,6 +661,15 @@ async def read_user_by_uuid(
     that flag before the scoping is reached. They read any organization's
     learner, as they did before either boundary existed.
 
+    A signed-in person who is in no organization answers 404 for every uuid,
+    their own included, because the JOIN below matches no row for them. That is
+    not an edge case: Kuploy SSO signup calls ``create_user_without_org`` and
+    then ``join_open_org`` (``services/auth/kuploy.py``), and that join returns
+    without joining when the org cannot be resolved, has no config row, or is
+    invite-only. Nothing in ``apps/web`` calls this route, and cloud arrives
+    with an org token, which takes the first branch -- so no caller is affected
+    today. Widen it here if one ever should be.
+
     An ``AnonymousUser`` takes the scoped branch and so always answers 404: its
     ``id`` is 0 and no row of ``user_organization`` names it. The route cannot
     hand one in — it is mounted behind ``get_authenticated_user``, which 401s an
