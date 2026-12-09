@@ -764,11 +764,17 @@ async def _revoke_course_certificate(
     """
     Drop this user's certificate for the course, if one was issued.
 
-    Deliberately does NOT commit. Its one caller, in
-    ``_apply_grade_and_finalize``, is in the middle of storing a failing grade
-    and owns its own transaction boundary. The sibling revocations in
-    ``retry_assignment_submission`` and ``delete_assignment_submission`` each
-    commit for themselves and are not folded in here (learnhouse#103).
+    Deliberately does NOT commit. Every caller is mid-way through other
+    writes and owns its own transaction boundary: ``_apply_grade_and_finalize``
+    while storing a failing grade, ``delete_assignment_submission`` before
+    deleting the submission row, ``retry_assignment_submission`` before
+    resetting it.
+
+    learnhouse#103 said the other two "each commit for themselves", which is
+    why they were left unmerged. They do not: each one commits exactly once,
+    at the end of its own work, and neither commits between the revocation
+    and that end. So folding them in here changes no transaction boundary --
+    the deletes land in the same single commit they already landed in.
     """
     certification = (
         await db_session.execute(
@@ -2597,18 +2603,7 @@ async def delete_assignment_submission(
     # now — the student can't hold a certificate while an assignment that
     # gated it is in a rejected state. A new certificate will be re-issued
     # automatically once the rework is accepted.
-    cert_statement = select(Certifications).where(
-        Certifications.course_id == course.id
-    )
-    certification = (await db_session.execute(cert_statement)).scalars().first()
-    if certification:
-        cert_user_statement = select(CertificateUser).where(
-            CertificateUser.user_id == user_id,
-            CertificateUser.certification_id == certification.id,
-        )
-        cert_user = (await db_session.execute(cert_user_statement)).scalars().first()
-        if cert_user:
-            await db_session.delete(cert_user)
+    await _revoke_course_certificate(user_id, course.id, db_session)
 
     # Delete Assignment User Submission (so the student can create a new one)
     await db_session.delete(assignment_user_submission)
@@ -2741,18 +2736,7 @@ async def retry_assignment_submission(
     # Revoke any course certificate previously issued. If this assignment
     # was the final activity, a new certificate will be re-issued once the
     # retry attempt is graded and the course is again fully complete.
-    cert_statement = select(Certifications).where(
-        Certifications.course_id == course.id
-    )
-    certification = (await db_session.execute(cert_statement)).scalars().first()
-    if certification:
-        cert_user_statement = select(CertificateUser).where(
-            CertificateUser.user_id == int(current_user.id),
-            CertificateUser.certification_id == certification.id,
-        )
-        cert_user = (await db_session.execute(cert_user_statement)).scalars().first()
-        if cert_user:
-            await db_session.delete(cert_user)
+    await _revoke_course_certificate(int(current_user.id), course.id, db_session)
 
     # Reset the submission row in place. Keeping the same uuid means
     # downstream consumers (analytics, webhooks) don't see a "new"

@@ -1557,7 +1557,11 @@ class TestDeleteAssignmentSubmissionCertRevocation:
     async def test_revokes_certificate_when_present(
         self, mock_request, db, assignment, user_submission, admin_user, regular_user, course
     ):
-        """Covers the certification revocation path in delete_assignment_submission."""
+        """The student's certificate goes when their submission is deleted.
+
+        The message assert below is not the pin: it passes with the
+        revocation deleted. The row check is (learnhouse#103).
+        """
         cert = Certifications(
             certification_uuid="cert_test_uuid",
             course_id=course.id,
@@ -1589,6 +1593,11 @@ class TestDeleteAssignmentSubmissionCertRevocation:
                 db,
             )
         assert result["message"] == "Assignment User Submission deleted"
+        assert (
+            await db.execute(
+                select(CertificateUser).where(CertificateUser.id == cert_user.id)
+            )
+        ).scalars().first() is None
 
 
 # ---------------------------------------------------------------------------
