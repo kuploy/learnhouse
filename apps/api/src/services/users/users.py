@@ -33,6 +33,7 @@ from src.db.users import (
     APITokenUser,
     InternalUser,
     PublicUser,
+    SuperadminAPITokenUser,
     User,
     UserCreate,
     UserRead,
@@ -645,11 +646,26 @@ async def read_user_by_uuid(
     generic 404 as a uuid that does not exist, so the refusal does not confirm
     that the uuid is real somewhere else.
 
-    A ``SuperadminAPITokenUser`` is deliberately not an ``APITokenUser``
-    (``db/users.py``), so it takes the unscoped branch and reads any
-    organization's learner — as it did before this scoping existed, on the old
-    mount, and as it does on every other route that checks for an org token by
-    type.
+    SECURITY: a signed-in person is confined to the organizations they belong
+    to, by the second JOIN below (learnhouse#111). Before it, any session could
+    turn any learner's uuid into their name, username, avatar and bio, whatever
+    organization that learner was in — the token gap above in miniature, and the
+    older of the two. The caller must already hold the uuid, so this is not
+    enumeration; it is cross-organization resolution of a uuid someone handed
+    them. A learner the caller shares no organization with answers the same
+    generic 404 as a uuid nobody has.
+
+    Both superadmin shapes stay unscoped, and deliberately: a
+    ``SuperadminAPITokenUser`` is not an ``APITokenUser`` (``db/users.py``) and
+    a ``PublicUser`` carries ``is_superadmin``, so each is matched by type or by
+    that flag before the scoping is reached. They read any organization's
+    learner, as they did before either boundary existed.
+
+    An ``AnonymousUser`` takes the scoped branch and so always answers 404: its
+    ``id`` is 0 and no row of ``user_organization`` names it. The route cannot
+    hand one in — it is mounted behind ``get_authenticated_user``, which 401s an
+    anonymous caller (``security/auth.py``) — so this only decides what a direct
+    service call does.
     """
     if isinstance(current_user, APITokenUser):
         _verify_token_may_read_a_learner(current_user)
@@ -662,8 +678,26 @@ async def read_user_by_uuid(
             )
             .where(User.user_uuid == user_uuid)
         )
-    else:
+    elif isinstance(current_user, SuperadminAPITokenUser) or getattr(
+        current_user, "is_superadmin", False
+    ):
         statement = select(User).where(User.user_uuid == user_uuid)
+    else:
+        # The target has to sit in an organization the caller is also in. A
+        # person in several organizations reads a learner from any of them, and
+        # a learner the two share twice over still resolves once, because the
+        # row the lookup wants is the ``user`` row either way.
+        callers_orgs = select(UserOrganization.org_id).where(
+            UserOrganization.user_id == current_user.id
+        )
+        statement = (
+            select(User)
+            .join(UserOrganization, UserOrganization.user_id == User.id)
+            .where(
+                User.user_uuid == user_uuid,
+                UserOrganization.org_id.in_(callers_orgs),  # type: ignore[attr-defined]
+            )
+        )
     user = (await db_session.execute(statement)).scalars().first()
 
     if not user:
