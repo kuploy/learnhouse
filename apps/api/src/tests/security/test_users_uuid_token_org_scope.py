@@ -21,9 +21,14 @@ from starlette.requests import Request
 
 from src.db.organizations import Organization
 from src.db.user_organizations import UserOrganization
-from src.db.users import APITokenUser, AnonymousUser, User
+from src.db.users import (
+    AnonymousUser,
+    APITokenUser,
+    PublicUser,
+    SuperadminAPITokenUser,
+    User,
+)
 from src.services.users.users import read_user_by_uuid
-
 
 ASSIGNMENTS_READ = {"assignments": {"action_read": True}}
 
@@ -127,8 +132,141 @@ class TestTokenOrgScope:
             assert refused.value.status_code == 403, rights
             assert "assignments" in refused.value.detail, rights
 
-    async def test_a_signed_in_person_is_unchanged(self, db, two_orgs):
-        """The scoping is for tokens only; #111 covers the session case."""
-        result = await read_user_by_uuid(_request(), db, AnonymousUser(), "user_trainee2")
+
+def _person(user_id: int, *, superadmin: bool = False) -> PublicUser:
+    return PublicUser(
+        id=user_id,
+        username=f"trainee{user_id}",
+        first_name="Tra",
+        last_name="Inee",
+        email=f"trainee{user_id}@example.com",
+        user_uuid=f"user_trainee{user_id}",
+        is_superadmin=superadmin,
+    )
+
+
+class TestSessionOrgScope:
+    """A signed-in person is held to the organizations they are in (#111).
+
+    The older half of the same gap: before this, any session turned any
+    learner's uuid into name, username, avatar and bio, whatever organization
+    that learner was in.
+    """
+
+    async def test_a_person_reads_a_learner_from_their_own_organization(self, db, two_orgs):
+        result = await read_user_by_uuid(_request(), db, _person(1), "user_trainee1")
+
+        assert result.id == 1
+
+    async def test_a_person_cannot_read_another_organizations_learner(self, db, two_orgs):
+        with pytest.raises(HTTPException) as refused:
+            await read_user_by_uuid(_request(), db, _person(1), "user_trainee2")
+
+        assert refused.value.status_code == 404
+
+    async def test_a_session_refusal_does_not_say_the_uuid_exists_elsewhere(self, db, two_orgs):
+        """Same reasoning as the token case: a 403 would confirm the uuid."""
+        with pytest.raises(HTTPException) as foreign:
+            await read_user_by_uuid(_request(), db, _person(1), "user_trainee2")
+        with pytest.raises(HTTPException) as absent:
+            await read_user_by_uuid(_request(), db, _person(1), "user_nobody")
+
+        assert (foreign.value.status_code, foreign.value.detail) == (
+            absent.value.status_code,
+            absent.value.detail,
+        )
+
+    async def test_membership_of_the_targets_organization_is_what_opens_it(self, db, two_orgs):
+        """The same caller and the same uuid, one membership apart.
+
+        Nothing else about the caller changes, so a lookup that answered off
+        some other column could not pass both halves of this.
+        """
+        caller = _person(1)
+        with pytest.raises(HTTPException):
+            await read_user_by_uuid(_request(), db, caller, "user_trainee2")
+
+        db.add(
+            UserOrganization(
+                user_id=1,
+                org_id=2,
+                role_id=1,
+                creation_date=str(datetime.now()),
+                update_date=str(datetime.now()),
+            )
+        )
+        await db.commit()
+
+        assert (await read_user_by_uuid(_request(), db, caller, "user_trainee2")).id == 2
+
+    async def test_a_superadmin_session_still_reads_any_organization(self, db, two_orgs):
+        result = await read_user_by_uuid(
+            _request(), db, _person(1, superadmin=True), "user_trainee2"
+        )
 
         assert result.id == 2
+
+    async def test_an_anonymous_caller_resolves_nothing(self, db, two_orgs):
+        """Not reachable through the route, which 401s before the service runs.
+
+        ``AnonymousUser.id`` is 0 and no membership row names it, so the scoped
+        branch answers 404. Pinned because that is the branch it takes, not
+        because the route can hand one in.
+        """
+        with pytest.raises(HTTPException) as refused:
+            await read_user_by_uuid(_request(), db, AnonymousUser(), "user_trainee2")
+
+        assert refused.value.status_code == 404
+
+    async def test_a_person_in_no_organization_resolves_nothing_not_even_themselves(
+        self, db, two_orgs
+    ):
+        """A signed-in session with no membership is ordinary, not exotic.
+
+        Kuploy SSO signup calls ``create_user_without_org`` and then
+        ``join_open_org`` (``services/auth/kuploy.py:381,391``), and that join
+        returns without joining whenever the org cannot be resolved, has no
+        config row, or is invite-only (``:514,523,531``) -- its own docstring
+        says such a person "land[s] as a guest". For a caller like that the
+        membership JOIN matches no row at all, so every uuid answers 404,
+        their own included. Pinned so the next person to widen this route sees
+        the case; no caller in ``apps/web`` exercises it today.
+        """
+        loner = User(
+            id=9,
+            username="trainee9",
+            first_name="Tra",
+            last_name="Inee",
+            email="trainee9@example.com",
+            password="hashed",
+            user_uuid="user_trainee9",
+        )
+        db.add(loner)
+        await db.commit()
+
+        with pytest.raises(HTTPException) as own:
+            await read_user_by_uuid(_request(), db, _person(9), "user_trainee9")
+        with pytest.raises(HTTPException) as someone_elses:
+            await read_user_by_uuid(_request(), db, _person(9), "user_trainee1")
+
+        assert own.value.status_code == 404
+        assert someone_elses.value.status_code == 404
+
+    async def test_a_superadmin_token_reads_any_organization_by_its_type_alone(
+        self, db, two_orgs
+    ):
+        """Reviewer B's finding: the ``isinstance`` half was unpinned.
+
+        ``SuperadminAPITokenUser`` has no ``is_superadmin`` field and its
+        ``id`` is 0, "NOT a user id" (``db/users.py:140-152``). So reducing the
+        branch to the ``getattr`` alone drops this shape into the scoped
+        branch, where id 0 matches no membership row and every uuid answers
+        404 -- a cross-org token that reads nothing. The type test is what
+        keeps it out of there, and this is the only test that says so.
+        """
+        token = SuperadminAPITokenUser(token_name="probe")
+
+        assert token.id == 0
+        assert not hasattr(token, "is_superadmin")
+        assert (await read_user_by_uuid(_request(), db, token, "user_trainee1")).id == 1
+        assert (await read_user_by_uuid(_request(), db, token, "user_trainee2")).id == 2

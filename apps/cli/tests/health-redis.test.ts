@@ -37,7 +37,7 @@ vi.mock('../src/services/docker.js', () => ({
   listDeploymentContainers: () => [],
 }))
 
-const { redisPingArgv, explainRedisPing, redactUrlPassword, connStringCredentials, healthCommand } = await import('../src/commands/health.js')
+const { redisPingArgv, redisTlsArgs, explainRedisPing, redactUrlPassword, connStringCredentials, healthCommand } = await import('../src/commands/health.js')
 
 const CONN = 'redis://default:s3cr3t@redis:6379/0'
 
@@ -119,6 +119,49 @@ describe('redisPingArgv — the route the ping takes (#89)', () => {
     expect(redisPingArgv('redis://:pw@h:6379/db@1')).toEqual([
       'redis-cli', '--no-auth-warning', '-u', 'redis://h:6379/db@1',
       '-a', 'pw', 'ping',
+    ])
+  })
+
+  it('a `rediss://` string sends the host as SNI (#101)', () => {
+    // Measured from inside `redis:7.2.3-alpine` against `www.google.com:443`,
+    // a certificate a normal client accepts: `-u rediss://www.google.com:443`
+    // answers `SSL_connect failed: certificate verify failed`, and the same
+    // call with `--sni www.google.com` completes the handshake. redis-py sends
+    // SNI on every TLS connection, so without this the API was connected while
+    // `health` called the certificate bad.
+    expect(redisPingArgv('rediss://cache.example.com:6380/0')).toEqual([
+      'redis-cli', '-u', 'rediss://cache.example.com:6380/0',
+      '--sni', 'cache.example.com', 'ping',
+    ])
+  })
+
+  it('a `rediss://` string with credentials sends SNI too', () => {
+    // The flag has to be on BOTH branches: a managed TLS Redis is the likeliest
+    // one to want a password, and the credentials branch is the one it takes.
+    expect(redisPingArgv('rediss://default:s3cr3t@cache.example.com:6380/0')).toEqual([
+      'redis-cli', '--no-auth-warning', '-u', 'rediss://cache.example.com:6380/0',
+      '--sni', 'cache.example.com', '--user', 'default', '-a', 's3cr3t', 'ping',
+    ])
+  })
+
+  it('a plain `redis://` string gets no TLS flags at all', () => {
+    // What `setup` writes. `--sni` on a non-TLS connection would say TLS was
+    // tried when it was not.
+    expect(redisTlsArgs('redis://redis:6379/learnhouse')).toEqual([])
+    expect(redisPingArgv('redis://redis:6379/learnhouse')).not.toContain('--sni')
+  })
+
+  it('the SNI host is the real host, not a password that holds an `@`', () => {
+    // `redisTlsArgs` parses `cliUrl`'s output, so the userinfo is already gone.
+    // Reading the raw string instead would hand redis-cli an SNI of `ss`.
+    expect(redisTlsArgs('rediss://:p@ss@cache.example.com:6380/0')).toEqual([
+      '--sni', 'cache.example.com',
+    ])
+  })
+
+  it('`REDISS://` counts, because the scheme is case-insensitive', () => {
+    expect(redisTlsArgs('REDISS://cache.example.com:6380')).toEqual([
+      '--sni', 'cache.example.com',
     ])
   })
 

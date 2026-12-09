@@ -26,6 +26,16 @@ The pass mark is written out here as a literal rather than imported from
 behaving the way it did the day it ran, and importing live application code
 would let a later change to the threshold silently rewrite history.
 
+THIS REVISION CANNOT BE UNDONE. That is a decision, not an omission
+(learnhouse#105). It overwrites ``trailstep.complete`` and deletes
+``certificateuser`` rows in place, and records nowhere which rows it touched or
+what they held before -- so no downgrade could put them back, and none is
+written. ``alembic downgrade`` past this revision therefore succeeds, moves the
+version marker, and restores nothing: the data stays corrected. An operator who
+needs the old rows back needs a database backup taken before the upgrade ran.
+There is nothing to undo on purpose either way -- the rows it changed said a
+learner had finished a course they had failed.
+
 Revision ID: p5q6r7s8t9u0
 Revises: b2c3d4e5f8a9
 Create Date: 2026-12-03
@@ -176,7 +186,12 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # Deliberately empty. The rows this migration corrected were wrong, and it
-    # keeps no record of which ones it touched, so there is nothing faithful to
-    # put back.
+    # Empty on purpose, and it is a one-way door rather than merely awkward to
+    # reverse (learnhouse#105). The upgrade rewrote `trailstep.complete` and
+    # deleted `certificateuser` rows in place without recording which ones or
+    # their prior values, so there is no faithful restore to write -- not a
+    # hard one, none at all. Running `alembic downgrade` past this revision
+    # succeeds and moves the version marker while leaving the corrected data
+    # exactly as it is; only a backup predating the upgrade brings the old rows
+    # back. See the module docstring for why nobody should want them.
     pass

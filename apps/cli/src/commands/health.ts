@@ -83,6 +83,15 @@ function decodeOrRaw(s: string): string {
  * stops at `?` so a raw `/` in a password stays inside the slice it redacts.
  * Here we want the real host, and a raw `/` in a password is not a usable string
  * anyway: redis-py 8.0.0 refuses it.
+ *
+ * An `@` in the PATH therefore stays in the path, where it belongs, and that is
+ * the half worth knowing: redis-cli reads the last `@` in the WHOLE string and
+ * takes the tail as the host. Measured by `review-a-35` on redis-cli (review
+ * 6163297547): `-u redis://host:6399/db@1` dials a host called `1`. Cutting the
+ * authority at the first `/` is what keeps that out of the host, and it is why
+ * this function hands `-u` a path it has not touched. `rawUserinfoPassword`'s
+ * docblock says what REDACTION does with the same string, which is the cosmetic
+ * half of it.
  */
 function cliUrl(connString: string): string {
   const start = connString.indexOf('//')
@@ -180,6 +189,62 @@ export function redactUrlPassword(text: string, connString?: string): string {
 }
 
 /**
+ * The TLS flags a `rediss://` string needs, and nothing for a `redis://` one.
+ *
+ * `rediss://` turns TLS on by itself: redis-cli reads the scheme, so `--tls`
+ * adds nothing. Measured on redis-cli 7.2.3 (the `REDIS_IMAGE` build, which is
+ * compiled with OpenSSL -- it accepts `--tls` rather than answering
+ * "Unrecognized option"): `-u rediss://127.0.0.1:6380` against a TLS server
+ * does a handshake, and against a plain one it hangs in it.
+ *
+ * What it does NOT do by itself is send SNI, and that is the false red in
+ * learnhouse#101. redis-cli verifies the server certificate against the system
+ * CA store, and without a server name it has no name to verify against or to
+ * select a certificate with. Measured against `www.google.com:443` from inside
+ * `redis:7.2.3-alpine`, a public certificate a normal client accepts:
+ *
+ * - `-u rediss://www.google.com:443` -> `SSL_connect failed: certificate
+ *   verify failed`, and adding `--cacert /etc/ssl/certs/ca-certificates.crt`
+ *   does not change it.
+ * - `-u rediss://www.google.com:443 --sni www.google.com` -> the handshake
+ *   succeeds (redis-cli then reports `Protocol error, got "H"`, which is the
+ *   HTTP reply -- a TLS connection that was established).
+ *
+ * redis-py sends SNI for every TLS connection, because `ssl.create_default_context`
+ * is given `server_hostname` -- measured on the same host, handshake ok. So the
+ * API connects and this check said the certificate was bad: an install that is
+ * fine, reported broken.
+ *
+ * The flag only ever helps, because redis-cli 7.2.3 does not verify the
+ * hostname against the certificate -- measured against the test server with
+ * `--sni not-the-host`, which still answers PONG. So sending the host from the
+ * connection string cannot turn a working check red, and on a server with one
+ * certificate (an IP-addressed one, say) it is simply a no-op.
+ *
+ * Still not covered, and it is a hang rather than a wrong message: a
+ * `rediss://` string pointing at a server that speaks no TLS. redis-cli has no
+ * connect-timeout option (7.2.3 has `--pipe-timeout` only, and `-t` is
+ * redis-benchmark's), so it sits in the handshake until `dockerExecArgs`' 10s
+ * `timeout` kills it, and a kill leaves stdout and stderr empty -- which is
+ * the one path that still prints `Redis not responding`. The API would not
+ * reach such a server either, so the install is not fine in that case.
+ */
+export function redisTlsArgs(connString: string): string[] {
+  if (!/^rediss:\/\//i.test(connString)) return []
+  let host: string
+  try {
+    // Parsed from `cliUrl`, not the raw string: the userinfo is already out,
+    // so a password holding an `@` cannot end up here as the host.
+    host = new URL(cliUrl(connString)).hostname
+  } catch {
+    return []
+  }
+  if (!host) return []
+  return ['--sni', host]
+}
+
+
+/**
  * The `redis-cli` argv that reaches Redis the way the API does (#89).
  *
  * The old check ran a bare `redis-cli ping` inside the container, which
@@ -205,7 +270,8 @@ export function redactUrlPassword(text: string, connString?: string): string {
 export function redisPingArgv(connString: string | undefined): string[] {
   if (!connString) return ['redis-cli', 'ping']
   const { username, password } = connStringCredentials(connString)
-  if (!password) return ['redis-cli', '-u', cliUrl(connString), 'ping']
+  const tls = redisTlsArgs(connString)
+  if (!password) return ['redis-cli', '-u', cliUrl(connString), ...tls, 'ping']
   // The credentials go as flags, and the URL's own userinfo is cut out.
   //
   // Measured against `redis:7.2.3-alpine` with `--requirepass`, the image
@@ -240,7 +306,7 @@ export function redisPingArgv(connString: string | undefined): string[] {
   // it would need `-s <path>` instead. A unix socket cannot reach a Redis in
   // another container, so no install `setup` writes can use one.
   const stripped = cliUrl(connString)
-  const argv = ['redis-cli', '--no-auth-warning', '-u', stripped]
+  const argv = ['redis-cli', '--no-auth-warning', '-u', stripped, ...tls]
   if (username) argv.push('--user', username)
   return [...argv, '-a', password, 'ping']
 }
