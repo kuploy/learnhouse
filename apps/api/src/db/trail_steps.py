@@ -17,7 +17,8 @@ class TrailStep(SQLModel, table=True):
         # racy check-then-insert; without this constraint concurrent requests
         # create duplicate steps, which inflates completion counts and can
         # trigger duplicate certificate issuance / COURSE_COMPLETED webhooks.
-        # (Requires a matching migration to apply to the live DB.)
+        # Created on migrated databases by revision s9t0u1v2w3x4, which
+        # deduplicates the existing rows first (learnhouse#104).
         UniqueConstraint(
             "trailrun_id", "activity_id", "user_id",
             name="uq_trailstep_run_activity_user",
