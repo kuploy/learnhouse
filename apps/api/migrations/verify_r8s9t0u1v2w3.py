@@ -16,18 +16,27 @@ there, and then runs ``upgrade head`` again. Every ``CREATE INDEX`` therefore
 meets an index that already exists. A stamp runs no SQL, so this is the only way
 to make the revision execute twice against the same schema.
 
-``downgrade()`` is checked three ways. After the first, none of the 32 may
+``downgrade()`` is checked four ways. After the first, none of the 32 may
 remain. The second runs it again over the schema it just cleared and requires
 that nothing raises. The third rebuilds the other installation -- one that ran
 the chain properly, so all 32 predate this revision -- and requires that
 upgrading and downgrading over it change nothing, because none of those indexes
-is this revision's to remove.
+is this revision's to remove. The fourth is the installation in between, 16
+already there and 16 absent, because the three before it are all-or-nothing: a
+downgrade that decided once for the whole revision would pass every one of them
+and here would take the 16 it did not create (learnhouse#107).
 
 The ``IF EXISTS`` on the ``DROP`` is NOT pinned by any of them, and taking it
 off leaves this verifier green. The marker query decides whether each ``DROP``
 runs, and an index that is not there carries no marker, so nothing this file can
 build makes a ``DROP`` meet a missing index. Do not read the second check as
 cover for it.
+
+Three shapes used to walk past the reader below without a word, so a short owed
+set read as a pass: an ``op.execute`` whose argument is not a literal string, a
+second statement in one string that the pattern cannot read beside a first that
+it can, and a ``DROP`` anywhere after a ``CREATE INDEX`` in the same string.
+All three now stop the run (learnhouse#107).
 
 Nothing here is a hand copy of the revision's list. The 39 indexes the four
 source revisions write are parsed out of their own ``upgrade()`` bodies, and the
@@ -101,7 +110,52 @@ _CREATE = re.compile(
 # Deliberately loose, and used only to decide whether _CREATE should have
 # matched. It must stay independent of _CREATE: the two patterns agreeing is
 # the whole point of the check.
-_LOOKS_LIKE_CREATE_INDEX = re.compile(r"\bCREATE\b(?!.*\bDROP\b).*\bINDEX\b", re.I | re.S)
+#
+# It used to carry a ``(?!.*\bDROP\b)`` lookahead, which under re.S reached to
+# the end of the string: one DROP anywhere after a CREATE INDEX turned the
+# detector off for the whole string, so the floor below could not fire on
+# exactly the shape it exists for -- a revision that creates an index this
+# reader cannot parse and drops something later. Gone (learnhouse#107). It is
+# not needed: the floor now tests one statement at a time, and a lone
+# ``DROP INDEX ...`` has no CREATE in it to match.
+_LOOKS_LIKE_CREATE_INDEX = re.compile(r"\bCREATE\b.*\bINDEX\b", re.I | re.S)
+
+
+def _execute_sql(rev, node):
+    """The literal SQL an ``op.execute(...)`` call carries.
+
+    Raises rather than returning nothing. An ``execute`` whose argument this
+    reader cannot read -- ``sa.text(...)``, a name, an f-string, a joined
+    variable -- used to fall through the branch below untouched: no SQL, no
+    parse, and no floor to fire, because the floor only runs on a string it
+    already holds. A revision that spelled its CREATE INDEX that way would be
+    absent from the owed set and every count downstream would agree with the
+    short answer (learnhouse#107).
+    """
+    if not node.args:
+        raise SystemExit(f"{rev}: op.execute() with no argument")
+    arg = node.args[0]
+    if not (isinstance(arg, ast.Constant) and isinstance(arg.value, str)):
+        raise SystemExit(
+            f"{rev}: op.execute() argument is {type(arg).__name__}, not a literal "
+            f"string, so this reader cannot tell whether it creates an index. "
+            f"Give it a literal, or teach this reader the spelling."
+        )
+    return arg.value
+
+
+def _statements(sql):
+    """``sql`` split into statements, so the floor can be applied to each.
+
+    Naive on purpose: a split on ``;``. It over-reports rather than under --
+    a dollar-quoted body holding a ``;`` comes out in pieces, and a piece
+    carrying both CREATE and INDEX would stop the run with a false alarm. That
+    is the right way round: the alternative is the whole-string floor this
+    replaces, which fired only when NOTHING in the string parsed, so a second
+    CREATE INDEX beside a first one that parsed fine vanished in silence
+    (learnhouse#107).
+    """
+    return [part for part in sql.split(";") if part.strip()]
 
 
 def source_indexes():
@@ -135,30 +189,31 @@ def source_indexes():
                         tuple(e.value for e in node.args[2].elts),
                     )
                 )
-            elif node.func.attr == "execute" and node.args and isinstance(
-                node.args[0], ast.Constant
-            ):
-                # finditer, not search: one execute() may carry more than one
-                # statement, and search would keep the first and lose the rest.
-                sql = node.args[0].value
-                for m in _CREATE.finditer(sql):
-                    written.append(
+            elif node.func.attr == "execute":
+                # The floor under _CREATE, applied one statement at a time.
+                # Anything in an upgrade() that creates an index has to come out
+                # of this reader understood, or the run stops. Without it, a
+                # spelling the pattern does not cover -- CREATE UNIQUE INDEX was
+                # one, and cost a real index -- drops out of the owed set in
+                # silence and everything downstream agrees.
+                for stmt in _statements(_execute_sql(rev, node)):
+                    # finditer, not search: a single statement is one CREATE,
+                    # but the split above is naive and a piece may hold more.
+                    parsed = [
                         (
                             m.group(1),
                             m.group(2).strip('"'),
                             tuple(c.strip().strip('"') for c in m.group(3).split(",")),
                         )
-                    )
-                # The floor under _CREATE. Anything in an upgrade() that creates
-                # an index has to come out of this reader understood, or the run
-                # stops. Without it, a spelling the pattern does not cover --
-                # CREATE UNIQUE INDEX was one, and cost a real index -- drops out
-                # of the owed set in silence and everything downstream agrees.
-                if _LOOKS_LIKE_CREATE_INDEX.search(sql) and not written:
-                    raise SystemExit(
-                        f"{rev}: upgrade() creates an index this reader could not "
-                        f"parse, so the owed set would be short: {sql.strip()!r}"
-                    )
+                        for m in _CREATE.finditer(stmt)
+                    ]
+                    if _LOOKS_LIKE_CREATE_INDEX.search(stmt) and not parsed:
+                        raise SystemExit(
+                            f"{rev}: upgrade() creates an index this reader could "
+                            f"not parse, so the owed set would be short: "
+                            f"{stmt.strip()!r}"
+                        )
+                    written.extend(parsed)
             for name, table, cols in written:
                 statements += 1
                 key = (name, table, cols)
@@ -359,6 +414,54 @@ if len(survived) != len(wanted):
     failures.append(
         "the downgrade removed indexes this revision never created: "
         + ", ".join(n for n in wanted if n not in survived)
+    )
+
+# The installation in between, which neither phase above is. Half the owed set
+# already there and unmarked, half absent. The upgrade must create only the
+# absent half and mark only what it created; the downgrade must then take away
+# exactly that half and leave the other half standing.
+#
+# Why it is worth its own phase (learnhouse#107): both phases above are
+# all-or-nothing, so a downgrade that decides once for the whole revision --
+# everything goes if any marker is found, nothing goes if none is -- passes
+# both. Here that reads the markers of the half it made and would wrongly take
+# the other half with it. Only a per-index marker check survives this.
+half = len(INDEXES) // 2
+pre_existing = INDEXES[:half]
+absent = INDEXES[half:]
+with engine.begin() as c:
+    c.execute(text("DROP SCHEMA public CASCADE"))
+    c.execute(text("CREATE SCHEMA public"))
+SQLModel.metadata.create_all(engine)
+with engine.begin() as c:
+    for name, table, cols in pre_existing:
+        quoted = ", ".join('"%s"' % col for col in cols)
+        c.execute(text('CREATE INDEX %s ON "%s" (%s)' % (name, table, quoted)))
+command.stamp(cfg, PREV_HEAD)
+command.upgrade(cfg, "head")
+mixed_after = live_indexes()
+lost = [n for n, _t, _c in INDEXES if n not in mixed_after]
+if lost:
+    failures.append(f"mixed install: the upgrade left these absent: {', '.join(lost)}")
+command.downgrade(cfg, "-1")
+mixed_end = live_indexes()
+wrongly_dropped = [n for n, _t, _c in pre_existing if n not in mixed_end]
+wrongly_kept = [n for n, _t, _c in absent if n in mixed_end]
+print(
+    f"a half-and-half installation: {len(pre_existing)} pre-existing, "
+    f"{len(absent)} created by the revision; after downgrade "
+    f"{len(pre_existing) - len(wrongly_dropped)} of {len(pre_existing)} kept and "
+    f"{len(absent) - len(wrongly_kept)} of {len(absent)} dropped"
+)
+if wrongly_dropped:
+    failures.append(
+        "mixed install: the downgrade dropped indexes it did not create: "
+        + ", ".join(wrongly_dropped)
+    )
+if wrongly_kept:
+    failures.append(
+        "mixed install: the downgrade kept indexes it did create: "
+        + ", ".join(wrongly_kept)
     )
 
 print("\nALL CHECKS PASS" if not failures else "\nFAILURES:")
